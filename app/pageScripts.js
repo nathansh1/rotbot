@@ -193,6 +193,15 @@ const COMMENTS_MODE_CSS = `
     background: #000 !important;
   }
 
+  /* Override FloatingUI/Popper referenceHidden (display:none) & transforms on dialog portal wrappers */
+  html.rotbot-comments-open body :has([data-rotbot-comments="1"]):not(:has(video)) {
+    display: block !important;
+    transform: none !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+
   html.rotbot-comments-open [data-rotbot-comments="1"] {
     position: fixed !important;
     top: 0 !important;
@@ -200,14 +209,35 @@ const COMMENTS_MODE_CSS = `
     right: 0 !important;
     bottom: 0 !important;
     width: 300px !important;
+    min-width: 300px !important;
     max-width: 300px !important;
     height: 100vh !important;
     max-height: 100vh !important;
+    transform: none !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
     margin: 0 !important;
     border-radius: 0 !important;
     border-left: 1px solid rgba(255, 255, 255, 0.12) !important;
+    background: #121212 !important;
     z-index: 2147483640 !important;
     overflow-y: auto !important;
+    overflow-x: hidden !important;
+    box-sizing: border-box !important;
+  }
+
+  html.rotbot-comments-open [data-rotbot-comments="1"] > div {
+    width: 300px !important;
+    max-width: 300px !important;
+    height: 100vh !important;
+    max-height: 100vh !important;
+    border-radius: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  html.rotbot-comments-open [data-rotbot-comments="1"] * {
+    max-width: 100% !important;
     box-sizing: border-box !important;
   }
 `;
