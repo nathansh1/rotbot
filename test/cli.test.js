@@ -46,6 +46,7 @@ test('rotbot --help prints usage and exits 0', async () => {
   assert.equal(res.code, 0);
   assert.equal(res.stderr, '');
   assert.match(res.stdout, /rotbot init/);
+  assert.match(res.stdout, /rotbot start/);
   assert.match(res.stdout, /rotbot on/);
   assert.match(res.stdout, /rotbot off/);
   assert.match(res.stdout, /rotbot status/);
@@ -184,6 +185,35 @@ test('rotbot on, off, and status persist state and notify running daemon', async
 
     const onStoppedStatus = await runCli(['status'], { env });
     assert.equal(onStoppedStatus.stdout.trim(), 'rotbot: ON (daemon stopped)');
+  } finally {
+    await control.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rotbot start focuses an already-running daemon without touching Claude settings', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotbot-start-test-'));
+  const settingsPath = path.join(dir, '.claude', 'settings.json');
+  const showCalls = [];
+
+  const control = createControlServer({
+    host: '127.0.0.1',
+    port: 0,
+    onShow: (opts) => showCalls.push(opts),
+  });
+  const address = await control.start();
+
+  try {
+    const res = await runCli(['start'], {
+      env: {
+        ROTBOT_PORT: String(address.port),
+        ROTBOT_SETTINGS_PATH: settingsPath,
+      },
+    });
+    assert.equal(res.code, 0);
+    assert.match(res.stdout, /rotbot is running/);
+    assert.equal(fs.existsSync(settingsPath), false);
+    assert.deepEqual(showCalls, [{ focus: true, login: false, sessionId: null }]);
   } finally {
     await control.close();
     fs.rmSync(dir, { recursive: true, force: true });

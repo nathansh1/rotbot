@@ -67,6 +67,7 @@ function printHelp() {
       '',
       'Usage:',
       '  rotbot init             Install Claude Code hooks and open Reels window to log in',
+      '  rotbot start            Launch the floating Reels window (after initial setup)',
       '  rotbot on               Enable Reels popup while Claude is thinking',
       '  rotbot off              Disable Reels popup (and immediately pause/hide if active)',
       '  rotbot status           Show whether rotmode is ON/OFF and if the daemon is running',
@@ -95,6 +96,15 @@ async function cmdInit() {
     console.log('Log into Instagram, then hover the top edge to hide (or run `rotbot stop`).');
   } else {
     console.log('Launched rotbot window. Once ready, log into Instagram to save your session.');
+  }
+}
+
+async function cmdStart() {
+  const { running } = await ensureRunning({ show: true, login: false });
+  if (running) {
+    console.log(`rotbot is running at ${BASE_URL}.`);
+  } else {
+    console.log('Launched rotbot.');
   }
 }
 
@@ -164,6 +174,9 @@ async function main() {
   switch (command) {
     case 'init':
       await cmdInit();
+      break;
+    case 'start':
+      await cmdStart();
       break;
     case 'on':
       await cmdSetMode(true);

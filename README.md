@@ -14,7 +14,8 @@ rotbot init
 
 ## CLI Commands
 
-- `rotbot init` — Merge hooks into `~/.claude/settings.json` and launch the Reels window for one-time Instagram login.
+- `rotbot init` — Merge hooks into `~/.claude/settings.json` and open the Instagram login/sign-up flow for initial setup.
+- `rotbot start` — Launch or show the floating Reels window after initial setup (without modifying Claude settings).
 - `rotbot on` — Enable Reels popups while Claude is thinking (persisted in `~/.rotbot/state.json`).
 - `rotbot off` — Disable Reels popups and immediately pause/hide any active Reel (persisted in `~/.rotbot/state.json`).
 - `rotbot status` — Show whether rotmode is ON/OFF and whether the background daemon is running.
