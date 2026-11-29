@@ -3,6 +3,8 @@
 
 const { installHooks, uninstallHooks } = require('../lib/hooks');
 const { ensureRunning, stopDaemon } = require('../lib/daemon');
+const { checkHealth, postJson } = require('../lib/client');
+const { readState, setEnabled } = require('../lib/state');
 const { BASE_URL } = require('../lib/constants');
 
 function readSessionIdFromStdin(timeoutMs = 150) {
@@ -65,6 +67,9 @@ function printHelp() {
       '',
       'Usage:',
       '  rotbot init             Install Claude Code hooks and open Reels window to log in',
+      '  rotbot on               Enable Reels popup while Claude is thinking',
+      '  rotbot off              Disable Reels popup (and immediately pause/hide if active)',
+      '  rotbot status           Show whether rotmode is ON/OFF and if the daemon is running',
       '  rotbot ensure-running   Silently start the background Reels daemon (used by SessionStart hook)',
       '  rotbot stop             Shut down the background Reels daemon',
       '  rotbot uninstall        Remove rotbot hooks from ~/.claude/settings.json and stop daemon',
@@ -106,6 +111,28 @@ async function cmdEnsureRunning() {
   process.exit(0);
 }
 
+async function cmdSetMode(enabled) {
+  setEnabled(enabled);
+
+  if (await checkHealth()) {
+    try {
+      await postJson('/mode', { enabled });
+    } catch {
+      // State is already persisted; daemon will pick it up on next start.
+    }
+  }
+
+  console.log(`rotbot: ${enabled ? 'ON' : 'OFF'}`);
+}
+
+async function cmdStatus() {
+  const { enabled } = readState();
+  const running = await checkHealth();
+  console.log(
+    `rotbot: ${enabled ? 'ON' : 'OFF'} (daemon ${running ? 'running' : 'stopped'})`
+  );
+}
+
 async function cmdStop() {
   const { wasRunning } = await stopDaemon();
   if (wasRunning) {
@@ -137,6 +164,15 @@ async function main() {
   switch (command) {
     case 'init':
       await cmdInit();
+      break;
+    case 'on':
+      await cmdSetMode(true);
+      break;
+    case 'off':
+      await cmdSetMode(false);
+      break;
+    case 'status':
+      await cmdStatus();
       break;
     case 'ensure-running':
       await cmdEnsureRunning();

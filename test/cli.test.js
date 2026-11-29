@@ -46,6 +46,9 @@ test('rotbot --help prints usage and exits 0', async () => {
   assert.equal(res.code, 0);
   assert.equal(res.stderr, '');
   assert.match(res.stdout, /rotbot init/);
+  assert.match(res.stdout, /rotbot on/);
+  assert.match(res.stdout, /rotbot off/);
+  assert.match(res.stdout, /rotbot status/);
   assert.match(res.stdout, /rotbot ensure-running/);
   assert.match(res.stdout, /rotbot stop/);
   assert.match(res.stdout, /rotbot uninstall/);
@@ -123,6 +126,64 @@ test('rotbot uninstall removes hooks and stops daemon', async () => {
     assert.match(res.stdout, /Removed 6 rotbot hook/);
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(shutdownCalled, true);
+  } finally {
+    await control.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rotbot on, off, and status persist state and notify running daemon', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotbot-state-test-'));
+  const statePath = path.join(dir, '.rotbot', 'state.json');
+  let hideCalls = 0;
+
+  const control = createControlServer({
+    host: '127.0.0.1',
+    port: 0,
+    onHide: () => {
+      hideCalls += 1;
+    },
+  });
+  const address = await control.start();
+  const env = {
+    ROTBOT_STATE_PATH: statePath,
+    ROTBOT_PORT: String(address.port),
+  };
+
+  try {
+    // Default state (missing file) is ON
+    const initialStatus = await runCli(['status'], { env });
+    assert.equal(initialStatus.code, 0);
+    assert.equal(initialStatus.stdout.trim(), 'rotbot: ON (daemon running)');
+
+    // Turn OFF while daemon is running
+    const offRes = await runCli(['off'], { env });
+    assert.equal(offRes.code, 0);
+    assert.equal(offRes.stdout.trim(), 'rotbot: OFF');
+    assert.equal(control.isEnabled(), false);
+    assert.equal(hideCalls, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), {
+      enabled: false,
+    });
+
+    const offStatus = await runCli(['status'], { env });
+    assert.equal(offStatus.stdout.trim(), 'rotbot: OFF (daemon running)');
+
+    // Stop daemon and verify state toggling works offline
+    await control.close();
+
+    const stoppedStatus = await runCli(['status'], { env });
+    assert.equal(stoppedStatus.stdout.trim(), 'rotbot: OFF (daemon stopped)');
+
+    const onRes = await runCli(['on'], { env });
+    assert.equal(onRes.code, 0);
+    assert.equal(onRes.stdout.trim(), 'rotbot: ON');
+    assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), {
+      enabled: true,
+    });
+
+    const onStoppedStatus = await runCli(['status'], { env });
+    assert.equal(onStoppedStatus.stdout.trim(), 'rotbot: ON (daemon stopped)');
   } finally {
     await control.close();
     fs.rmSync(dir, { recursive: true, force: true });

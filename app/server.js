@@ -56,17 +56,46 @@ function createControlServer({
   onShow = () => {},
   onHide = () => {},
   onShutdown = () => {},
+  onModeChange = () => {},
+  initialEnabled = true,
   host = HOST,
   port = PORT,
 } = {}) {
   const activeSessions = new Set();
+  let enabled = Boolean(initialEnabled);
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     const pathname = (req.url || '/').split('?')[0];
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(res, 200, { ok: true, sessions: activeSessions.size });
+      sendJson(res, 200, { ok: true, enabled, sessions: activeSessions.size });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/mode') {
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'enabled must be a boolean' });
+        return;
+      }
+
+      enabled = body.enabled;
+      try {
+        await onModeChange(enabled);
+      } catch {
+        // Ignore persistence callback errors.
+      }
+
+      if (!enabled) {
+        try {
+          await onHide({ sessionId: null });
+        } catch {
+          // Never fail the mode response.
+        }
+      }
+
+      sendJson(res, 200, { ok: true, enabled });
       return;
     }
 
@@ -86,14 +115,18 @@ function createControlServer({
       if (sessionId) {
         activeSessions.add(sessionId);
       }
-      try {
-        await onShow({
-          focus: Boolean(body.focus),
-          login: Boolean(body.login),
-          sessionId,
-        });
-      } catch {
-        // Never fail the Claude Code hook response.
+
+      const focus = Boolean(body.focus);
+      if (enabled || focus) {
+        try {
+          await onShow({
+            focus,
+            login: Boolean(body.login),
+            sessionId,
+          });
+        } catch {
+          // Never fail the Claude Code hook response.
+        }
       }
       sendJson(res, 200, {});
       return;
@@ -171,6 +204,7 @@ function createControlServer({
   return {
     server,
     activeSessions,
+    isEnabled: () => enabled,
     start,
     close,
   };

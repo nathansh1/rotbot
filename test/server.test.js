@@ -15,12 +15,12 @@ async function startTestServer(callbacks = {}) {
   return { control, port: address.port };
 }
 
-test('GET /health returns 200 OK with session count', async () => {
+test('GET /health returns 200 OK with enabled status and session count', async () => {
   const { control, port } = await startTestServer();
   try {
     const res = await requestJson({ method: 'GET', pathname: '/health', port });
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.body, { ok: true, sessions: 0 });
+    assert.deepEqual(res.body, { ok: true, enabled: true, sessions: 0 });
   } finally {
     await control.close();
   }
@@ -139,6 +139,102 @@ test('POST /shutdown with force: true quits even with active sessions', async ()
 
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(shutdownCount, 1);
+  } finally {
+    await control.close();
+  }
+});
+
+test('POST /mode toggles enabled state, hides immediately on false, and gates POST /show', async () => {
+  const events = [];
+  const { control, port } = await startTestServer({
+    onShow: (opts) => events.push({ type: 'show', ...opts }),
+    onHide: (opts) => events.push({ type: 'hide', ...opts }),
+  });
+
+  try {
+    const disableRes = await requestJson({
+      method: 'POST',
+      pathname: '/mode',
+      body: { enabled: false },
+      port,
+    });
+    assert.equal(disableRes.statusCode, 200);
+    assert.deepEqual(disableRes.body, { ok: true, enabled: false });
+    assert.deepEqual(events, [{ type: 'hide', sessionId: null }]);
+
+    const healthOff = await requestJson({ method: 'GET', pathname: '/health', port });
+    assert.equal(healthOff.body.enabled, false);
+
+    // Normal hook POST /show should be a no-op while disabled, but still track session_id.
+    const blockedShow = await requestJson({
+      method: 'POST',
+      pathname: '/show',
+      body: { session_id: 'sess-muted' },
+      port,
+    });
+    assert.equal(blockedShow.statusCode, 200);
+    assert.equal(events.length, 1);
+    assert.equal(control.activeSessions.has('sess-muted'), true);
+
+    // Explicit focus: true (e.g. from rotbot init) should still show while disabled.
+    const focusedShow = await requestJson({
+      method: 'POST',
+      pathname: '/show',
+      body: { focus: true, login: true },
+      port,
+    });
+    assert.equal(focusedShow.statusCode, 200);
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[1], {
+      type: 'show',
+      focus: true,
+      login: true,
+      sessionId: null,
+    });
+
+    // Re-enabling allows normal POST /show again.
+    const enableRes = await requestJson({
+      method: 'POST',
+      pathname: '/mode',
+      body: { enabled: true },
+      port,
+    });
+    assert.equal(enableRes.statusCode, 200);
+    assert.deepEqual(enableRes.body, { ok: true, enabled: true });
+
+    const allowedShow = await requestJson({
+      method: 'POST',
+      pathname: '/show',
+      body: { session_id: 'sess-active' },
+      port,
+    });
+    assert.equal(allowedShow.statusCode, 200);
+    assert.equal(events.length, 3);
+    assert.deepEqual(events[2], {
+      type: 'show',
+      focus: false,
+      login: false,
+      sessionId: 'sess-active',
+    });
+  } finally {
+    await control.close();
+  }
+});
+
+test('POST /mode rejects non-boolean enabled values with 400 and respects initialEnabled', async () => {
+  const { control, port } = await startTestServer({ initialEnabled: false });
+  try {
+    const health = await requestJson({ method: 'GET', pathname: '/health', port });
+    assert.equal(health.body.enabled, false);
+
+    const badRes = await requestJson({
+      method: 'POST',
+      pathname: '/mode',
+      body: { enabled: 'nope' },
+      port,
+    });
+    assert.equal(badRes.statusCode, 400);
+    assert.equal(control.isEnabled(), false);
   } finally {
     await control.close();
   }

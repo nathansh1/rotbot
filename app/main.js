@@ -15,6 +15,7 @@ const {
   WINDOW_MARGIN,
 } = require('../lib/constants');
 const { createControlServer } = require('./server');
+const { readState, setEnabled } = require('../lib/state');
 const {
   INJECTED_CSS,
   buildInstallGuardScript,
@@ -319,12 +320,22 @@ app.whenReady().then(async () => {
 
   mainWindow = await createWindow();
 
+  const { enabled: initialEnabled } = readState();
+
   controlServer = createControlServer({
     host: HOST,
     port: PORT,
+    initialEnabled,
     onShow: showWindow,
     onHide: hideWindow,
     onShutdown: shutdownApp,
+    onModeChange: (nextEnabled) => {
+      try {
+        setEnabled(nextEnabled);
+      } catch {
+        // Ignore state persistence failures inside daemon.
+      }
+    },
   });
 
   try {
