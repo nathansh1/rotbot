@@ -149,6 +149,7 @@ async function showWindow({ focus = false, login = false } = {}) {
   }
 
   isWindowVisible = true;
+  mainWindow.webContents.setAudioMuted(false);
 
   const loggedIn = await hasInstagramSession(mainWindow);
   const pathname = parsePathname(mainWindow.webContents.getURL());
@@ -187,6 +188,7 @@ async function hideWindow() {
   }
 
   isWindowVisible = false;
+  mainWindow.webContents.setAudioMuted(true);
   try {
     await mainWindow.webContents.executeJavaScript(PAUSE_ALL_VIDEOS_JS, true);
   } catch {
@@ -229,6 +231,7 @@ async function createWindow() {
 
   mainUserAgent = getCleanUserAgent(win);
   win.webContents.setUserAgent(mainUserAgent);
+  win.webContents.setAudioMuted(!showOnStart);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://www.instagram.com/')) {

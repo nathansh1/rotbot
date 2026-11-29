@@ -137,6 +137,127 @@ function buildInstallGuardScript(initialAllowed) {
   return `(() => {
     window.__rotbotAllowed = ${Boolean(initialAllowed)};
 
+    function getActiveVideo() {
+      const videos = Array.from(document.querySelectorAll('video'));
+      if (videos.length === 0) {
+        return null;
+      }
+
+      const vh = window.innerHeight || 568;
+      let bestVideo = videos[0];
+      let bestScore = -1;
+
+      for (const video of videos) {
+        const rect = video.getBoundingClientRect();
+        const visibleHeight = Math.max(
+          0,
+          Math.min(rect.bottom, vh) - Math.max(rect.top, 0)
+        );
+        if (visibleHeight > bestScore) {
+          bestScore = visibleHeight;
+          bestVideo = video;
+        }
+      }
+
+      return bestVideo;
+    }
+
+    function syncInstagramMuteButton() {
+      const now = Date.now();
+      if (now - (window.__rotbotLastUnmuteClickAt || 0) < 500) {
+        return false;
+      }
+
+      const selectors = [
+        'svg[aria-label*="Audio is muted" i]',
+        'button[aria-label*="Audio is muted" i]',
+        '[role="button"][aria-label*="Audio is muted" i]',
+        'svg[aria-label*="Unmute" i]',
+        'button[aria-label*="Unmute" i]',
+        '[role="button"][aria-label*="Unmute" i]',
+      ];
+
+      for (const selector of selectors) {
+        const match = document.querySelector(selector);
+        if (!match) {
+          continue;
+        }
+        const clickable = match.closest('button, [role="button"]') || match;
+        if (clickable && typeof clickable.click === 'function') {
+          window.__rotbotLastUnmuteClickAt = now;
+          try {
+            clickable.click();
+          } catch {}
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function unmuteVideo(video) {
+      if (!video || video.__rotbotUnmuting) {
+        return;
+      }
+      video.__rotbotUnmuting = true;
+      try {
+        video.defaultMuted = false;
+        video.removeAttribute('muted');
+        if (video.muted) {
+          video.muted = false;
+        }
+        if (video.volume < 1) {
+          video.volume = 1;
+        }
+      } catch {}
+      video.__rotbotUnmuting = false;
+    }
+
+    function enforcePlaybackState() {
+      const videos = Array.from(document.querySelectorAll('video'));
+      if (videos.length === 0) {
+        return;
+      }
+
+      if (!window.__rotbotAllowed) {
+        for (const video of videos) {
+          try {
+            video.pause();
+          } catch {}
+        }
+        return;
+      }
+
+      const active = getActiveVideo();
+      if (!active) {
+        return;
+      }
+
+      for (const video of videos) {
+        if (video !== active) {
+          try {
+            video.pause();
+            video.muted = true;
+          } catch {}
+        }
+      }
+
+      if (active.muted) {
+        syncInstagramMuteButton();
+      }
+      unmuteVideo(active);
+
+      if (active.paused) {
+        try {
+          const playPromise = active.play();
+          if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch(() => {});
+          }
+        } catch {}
+      }
+    }
+
+    window.__rotbotEnforcePlayback = enforcePlaybackState;
+
     function markVideoLayoutAncestors() {
       const videos = Array.from(document.querySelectorAll('video'));
       const isReels = window.location.pathname.startsWith('/reels');
@@ -217,28 +338,33 @@ function buildInstallGuardScript(initialAllowed) {
 
     markVideoLayoutAncestors();
     ensureTopbar();
+    enforcePlaybackState();
 
     if (!window.__rotbotInstalled) {
       window.__rotbotInstalled = true;
 
-      document.addEventListener(
-        'play',
-        (event) => {
-          const target = event.target;
-          if (!target || target.tagName !== 'VIDEO') {
-            return;
-          }
-          if (!window.__rotbotAllowed) {
+      const handleMediaEvent = (event) => {
+        const target = event.target;
+        if (!target || target.tagName !== 'VIDEO') {
+          return;
+        }
+        if (!window.__rotbotAllowed) {
+          try {
             target.pause();
-          } else {
-            try {
-              target.muted = false;
-              target.volume = 1;
-            } catch {}
+          } catch {}
+          return;
+        }
+        if (target === getActiveVideo()) {
+          if (target.muted) {
+            syncInstagramMuteButton();
           }
-        },
-        true
-      );
+          unmuteVideo(target);
+        }
+      };
+
+      for (const eventName of ['play', 'playing', 'canplay', 'loadeddata', 'volumechange']) {
+        document.addEventListener(eventName, handleMediaEvent, true);
+      }
 
       let scheduled = false;
       const scheduleSync = () => {
@@ -250,6 +376,7 @@ function buildInstallGuardScript(initialAllowed) {
           scheduled = false;
           markVideoLayoutAncestors();
           ensureTopbar();
+          enforcePlaybackState();
         });
       };
 
@@ -263,19 +390,16 @@ function buildInstallGuardScript(initialAllowed) {
 
       window.addEventListener('popstate', scheduleSync);
     }
-
-    if (!window.__rotbotAllowed) {
-      document.querySelectorAll('video').forEach((video) => {
-        try {
-          video.pause();
-        } catch {}
-      });
-    }
   })();`;
 }
 
 const PLAY_ACTIVE_VIDEO_JS = `(() => {
   window.__rotbotAllowed = true;
+  if (typeof window.__rotbotEnforcePlayback === 'function') {
+    window.__rotbotEnforcePlayback();
+    return true;
+  }
+
   const videos = Array.from(document.querySelectorAll('video'));
   if (videos.length === 0) {
     return false;
@@ -298,11 +422,14 @@ const PLAY_ACTIVE_VIDEO_JS = `(() => {
     if (video !== bestVideo) {
       try {
         video.pause();
+        video.muted = true;
       } catch {}
     }
   }
 
   try {
+    bestVideo.defaultMuted = false;
+    bestVideo.removeAttribute('muted');
     bestVideo.muted = false;
     bestVideo.volume = 1;
     const playPromise = bestVideo.play();
