@@ -229,14 +229,16 @@ const COMMENTS_MODE_CSS = `
   html.rotbot-comments-open [data-rotbot-comments="1"] > div,
   html.rotbot-comments-open [data-rotbot-comments="1"] > div > div,
   html.rotbot-comments-open [data-rotbot-comments="1"] > div > div > div {
-    width: 300px !important;
-    max-width: 300px !important;
+    width: 100% !important;
+    max-width: 100% !important;
     height: 100vh !important;
     min-height: 100vh !important;
     max-height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
     flex: 1 1 auto !important;
     --x-maxHeight: 100vh !important;
-    --x-width: 300px !important;
+    --x-width: 100% !important;
     border-radius: 0 !important;
     box-sizing: border-box !important;
   }
