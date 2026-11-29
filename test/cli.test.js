@@ -11,6 +11,24 @@ const { installHooks } = require('../lib/hooks');
 
 const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'cli.js');
 
+function makeIsolatedEnv(dir, extra = {}) {
+  return {
+    ROTBOT_SETTINGS_PATH: path.join(dir, '.claude', 'settings.json'),
+    ROTBOT_GEMINI_SETTINGS_PATH: path.join(dir, '.gemini', 'settings.json'),
+    ROTBOT_CODEX_HOOKS_PATH: path.join(dir, '.codex', 'hooks.json'),
+    ROTBOT_CURSOR_HOOKS_PATH: path.join(dir, '.cursor', 'hooks.json'),
+    ROTBOT_OPENCODE_PLUGIN_PATH: path.join(
+      dir,
+      '.config',
+      'opencode',
+      'plugins',
+      'rotbot.js'
+    ),
+    ROTBOT_STATE_PATH: path.join(dir, '.rotbot', 'state.json'),
+    ...extra,
+  };
+}
+
 function runCli(args, { env = {}, stdin = null } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI_PATH, ...args], {
@@ -46,11 +64,14 @@ test('rotbot --help prints usage and exits 0', async () => {
   assert.equal(res.code, 0);
   assert.equal(res.stderr, '');
   assert.match(res.stdout, /rotbot init/);
+  assert.match(res.stdout, /rotbot sync/);
+  assert.match(res.stdout, /rotbot add/);
   assert.match(res.stdout, /rotbot start/);
   assert.match(res.stdout, /rotbot on/);
   assert.match(res.stdout, /rotbot off/);
   assert.match(res.stdout, /rotbot status/);
   assert.match(res.stdout, /rotbot ensure-running/);
+  assert.match(res.stdout, /rotbot hook/);
   assert.match(res.stdout, /rotbot stop/);
   assert.match(res.stdout, /rotbot uninstall/);
 });
@@ -71,6 +92,57 @@ test('rotbot ensure-running produces zero stdout/stderr, exits 0, and registers 
     assert.equal(res.stdout, '');
     assert.equal(res.stderr, '');
     assert.equal(control.activeSessions.has('cli-sess-42'), true);
+  } finally {
+    await control.close();
+  }
+});
+
+test('rotbot hook handles show/hide/shutdown formats and normalizes conversation_id', async () => {
+  const events = [];
+  let shutdownCalled = false;
+  const control = createControlServer({
+    host: '127.0.0.1',
+    port: 0,
+    onShow: (opts) => events.push({ type: 'show', ...opts }),
+    onHide: (opts) => events.push({ type: 'hide', ...opts }),
+    onShutdown: () => {
+      shutdownCalled = true;
+    },
+  });
+  const address = await control.start();
+  const env = { ROTBOT_PORT: String(address.port) };
+
+  try {
+    const showCursor = await runCli(['hook', 'show', '--format', 'cursor'], {
+      env,
+      stdin: JSON.stringify({ conversation_id: 'cursor-conv-1' }),
+    });
+    assert.equal(showCursor.code, 0);
+    assert.equal(showCursor.stdout, '{"continue":true}\n');
+    assert.equal(showCursor.stderr, '');
+
+    const hideJson = await runCli(['hook', 'hide', '--format', 'json'], {
+      env,
+      stdin: JSON.stringify({ session_id: 'cursor-conv-1' }),
+    });
+    assert.equal(hideJson.code, 0);
+    assert.equal(hideJson.stdout, '{}\n');
+    assert.equal(hideJson.stderr, '');
+
+    const shutdownSilent = await runCli(['hook', 'shutdown'], {
+      env,
+      stdin: JSON.stringify({ conversation_id: 'cursor-conv-1' }),
+    });
+    assert.equal(shutdownSilent.code, 0);
+    assert.equal(shutdownSilent.stdout, '');
+    assert.equal(shutdownSilent.stderr, '');
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(shutdownCalled, true);
+    assert.deepEqual(events, [
+      { type: 'show', focus: false, login: false, sessionId: 'cursor-conv-1' },
+      { type: 'hide', sessionId: 'cursor-conv-1' },
+    ]);
   } finally {
     await control.close();
   }
@@ -118,10 +190,7 @@ test('rotbot uninstall removes hooks and stops daemon', async () => {
     installHooks(settingsPath, baseUrl);
 
     const res = await runCli(['uninstall'], {
-      env: {
-        ROTBOT_SETTINGS_PATH: settingsPath,
-        ROTBOT_PORT: String(address.port),
-      },
+      env: makeIsolatedEnv(dir, { ROTBOT_PORT: String(address.port) }),
     });
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Removed 6 rotbot hook/);
@@ -129,6 +198,52 @@ test('rotbot uninstall removes hooks and stops daemon', async () => {
     assert.equal(shutdownCalled, true);
   } finally {
     await control.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rotbot sync, add, status, and targeted uninstall handle newly installed agents', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotbot-sync-test-'));
+  const env = makeIsolatedEnv(dir, { ROTBOT_PORT: '1' });
+
+  try {
+    // Initially only Claude is detected
+    fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+    const firstSync = await runCli(['sync'], { env });
+    assert.equal(firstSync.code, 0);
+    assert.match(firstSync.stdout, /Claude Code/);
+
+    // Later, user installs Gemini CLI
+    fs.mkdirSync(path.join(dir, '.gemini'), { recursive: true });
+
+    const statusBeforeSync = await runCli(['status'], { env });
+    assert.equal(statusBeforeSync.code, 0);
+    assert.match(statusBeforeSync.stdout, /agents: claude/);
+    assert.match(statusBeforeSync.stdout, /available: gemini/);
+
+    // rotbot sync wires Gemini automatically without touching Electron
+    const secondSync = await runCli(['sync'], { env });
+    assert.equal(secondSync.code, 0);
+    assert.match(secondSync.stdout, /Added 5 rotbot hook\(s\) for Gemini CLI/);
+
+    // rotbot add connects explicit agents directly
+    const addRes = await runCli(['add', 'codex', 'opencode'], { env });
+    assert.equal(addRes.code, 0);
+    assert.match(addRes.stdout, /Added 3 rotbot hook\(s\) for Codex CLI/);
+    assert.match(addRes.stdout, /Added 1 rotbot plugin for OpenCode/);
+
+    const statusAfterAdd = await runCli(['status'], { env });
+    assert.match(statusAfterAdd.stdout, /agents: claude, gemini, codex, opencode/);
+
+    // Targeted uninstall removes only Gemini
+    const removeGemini = await runCli(['uninstall', '--agent', 'gemini'], { env });
+    assert.equal(removeGemini.code, 0);
+    assert.match(removeGemini.stdout, /Removed 5 rotbot hook\(s\) for Gemini CLI/);
+
+    const statusAfterRemove = await runCli(['status'], { env });
+    assert.match(statusAfterRemove.stdout, /agents: claude, codex, opencode/);
+    assert.match(statusAfterRemove.stdout, /available: gemini/);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -146,10 +261,10 @@ test('rotbot on, off, and status persist state and notify running daemon', async
     },
   });
   const address = await control.start();
-  const env = {
+  const env = makeIsolatedEnv(dir, {
     ROTBOT_STATE_PATH: statePath,
     ROTBOT_PORT: String(address.port),
-  };
+  });
 
   try {
     // Default state (missing file) is ON
@@ -205,10 +320,10 @@ test('rotbot start focuses an already-running daemon without touching Claude set
 
   try {
     const res = await runCli(['start'], {
-      env: {
+      env: makeIsolatedEnv(dir, {
         ROTBOT_PORT: String(address.port),
         ROTBOT_SETTINGS_PATH: settingsPath,
-      },
+      }),
     });
     assert.equal(res.code, 0);
     assert.match(res.stdout, /rotbot is running/);
