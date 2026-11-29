@@ -1,7 +1,14 @@
 'use strict';
 
 const path = require('path');
-const { app, BrowserWindow, globalShortcut, ipcMain, screen } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  screen,
+  session,
+} = require('electron');
 const {
   HOST,
   PORT,
@@ -14,9 +21,10 @@ const {
   LOGIN_WINDOW_WIDTH,
   LOGIN_WINDOW_HEIGHT,
   WINDOW_MARGIN,
+  IDLE_TIMEOUT_MS,
 } = require('../lib/constants');
 const { createControlServer } = require('./server');
-const { readState, setEnabled } = require('../lib/state');
+const { readState, setEnabled, setMuted } = require('../lib/state');
 const {
   INJECTED_CSS,
   COMMENTS_MODE_CSS,
@@ -24,36 +32,63 @@ const {
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
   TRIGGER_PAUSE_TOGGLE_JS,
+  NEXT_REEL_JS,
+  PREV_REEL_JS,
+  buildSetMutedScript,
   TRIGGER_LIKE_JS,
   TRIGGER_SAVE_JS,
   buildSetCommentsOpenScript,
 } = require('./pageScripts');
 
-// Allow unmuted programmatic video.play() when Claude triggers POST /show.
+// Allow unmuted programmatic video.play() when an agent triggers POST /show.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
+const isLogoutOnly = process.argv.includes('--logout');
 const showOnStart = process.argv.includes('--show');
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
-  app.quit();
-  process.exit(0);
+if (isLogoutOnly) {
+  app.whenReady().then(async () => {
+    if (process.platform === 'darwin' && app.dock) {
+      app.dock.hide();
+    }
+    try {
+      const ses = session.fromPartition(PARTITION);
+      await ses.clearStorageData();
+      await ses.clearCache();
+    } catch {
+      // Best-effort clear.
+    }
+    app.quit();
+  });
+} else {
+  const gotSingleInstanceLock = app.requestSingleInstanceLock();
+  if (!gotSingleInstanceLock) {
+    app.quit();
+    process.exit(0);
+  }
 }
 
 let mainWindow = null;
 let mainUserAgent = '';
 let controlServer = null;
 let isWindowVisible = false;
+let isUserMuted = false;
 let isCommentsOpen = false;
 let shortcutsRegistered = false;
 let isQuitting = false;
 
 const SHORTCUT_PAUSE = 'Control+Alt+P';
+const SHORTCUT_MUTE = 'Control+Alt+M';
+const SHORTCUT_NEXT = 'Control+Alt+Down';
+const SHORTCUT_PREV = 'Control+Alt+Up';
 const SHORTCUT_LIKE = 'Control+Alt+L';
 const SHORTCUT_SAVE = 'Control+Alt+S';
 const SHORTCUT_COMMENTS = 'Control+Alt+C';
 const ACTIVE_SHORTCUTS = [
   SHORTCUT_PAUSE,
+  SHORTCUT_MUTE,
+  SHORTCUT_NEXT,
+  SHORTCUT_PREV,
   SHORTCUT_LIKE,
   SHORTCUT_SAVE,
   SHORTCUT_COMMENTS,
@@ -180,6 +215,34 @@ async function closeCommentsIfOpen() {
   }
 }
 
+async function applyMuteState(nextMuted, { persist = true, showToast = true } = {}) {
+  isUserMuted = Boolean(nextMuted);
+
+  if (controlServer) {
+    controlServer.setMutedState(isUserMuted);
+  }
+
+  if (persist) {
+    try {
+      setMuted(isUserMuted);
+    } catch {
+      // Ignore state persistence failures inside daemon.
+    }
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.setAudioMuted(!isWindowVisible || isUserMuted);
+    try {
+      await mainWindow.webContents.executeJavaScript(
+        buildSetMutedScript(isUserMuted, showToast),
+        true
+      );
+    } catch {
+      // Ignore if page is not ready.
+    }
+  }
+}
+
 function registerActiveShortcuts() {
   if (shortcutsRegistered || !isWindowVisible) {
     return;
@@ -188,6 +251,30 @@ function registerActiveShortcuts() {
   try {
     globalShortcut.register(SHORTCUT_PAUSE, () => {
       triggerActiveReelAction(TRIGGER_PAUSE_TOGGLE_JS);
+    });
+  } catch {
+    // Ignore if accelerator is unavailable.
+  }
+
+  try {
+    globalShortcut.register(SHORTCUT_MUTE, () => {
+      applyMuteState(!isUserMuted, { persist: true, showToast: true });
+    });
+  } catch {
+    // Ignore if accelerator is unavailable.
+  }
+
+  try {
+    globalShortcut.register(SHORTCUT_NEXT, () => {
+      triggerActiveReelAction(NEXT_REEL_JS);
+    });
+  } catch {
+    // Ignore if accelerator is unavailable.
+  }
+
+  try {
+    globalShortcut.register(SHORTCUT_PREV, () => {
+      triggerActiveReelAction(PREV_REEL_JS);
     });
   } catch {
     // Ignore if accelerator is unavailable.
@@ -277,7 +364,7 @@ async function injectPageEnhancements(win) {
     await win.webContents.insertCSS(INJECTED_CSS);
     await win.webContents.insertCSS(COMMENTS_MODE_CSS);
     await win.webContents.executeJavaScript(
-      buildInstallGuardScript(isWindowVisible),
+      buildInstallGuardScript(isWindowVisible, isUserMuted),
       true
     );
   } catch {
@@ -291,7 +378,10 @@ async function showWindow({ focus = false, login = false } = {}) {
   }
 
   isWindowVisible = true;
-  mainWindow.webContents.setAudioMuted(false);
+  if (controlServer) {
+    controlServer.markVisible(true);
+  }
+  mainWindow.webContents.setAudioMuted(isUserMuted);
 
   const loggedIn = await hasInstagramSession(mainWindow);
   const pathname = parsePathname(mainWindow.webContents.getURL());
@@ -337,6 +427,9 @@ async function hideWindow() {
   }
 
   isWindowVisible = false;
+  if (controlServer) {
+    controlServer.markVisible(false);
+  }
   unregisterActiveShortcuts();
   await closeCommentsIfOpen();
   mainWindow.webContents.setAudioMuted(true);
@@ -383,7 +476,7 @@ async function createWindow() {
 
   mainUserAgent = getCleanUserAgent(win);
   win.webContents.setUserAgent(mainUserAgent);
-  win.webContents.setAudioMuted(!showOnStart);
+  win.webContents.setAudioMuted(!showOnStart || isUserMuted);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://www.instagram.com/')) {
@@ -450,6 +543,35 @@ async function shutdownApp() {
   app.quit();
 }
 
+async function logoutAndQuit() {
+  if (isQuitting) {
+    return;
+  }
+  isQuitting = true;
+  unregisterActiveShortcuts();
+
+  try {
+    const ses =
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.webContents.session
+        : session.fromPartition(PARTITION);
+    await ses.clearStorageData();
+    await ses.clearCache();
+  } catch {
+    // Best-effort clear.
+  }
+
+  if (controlServer) {
+    try {
+      await controlServer.close();
+    } catch {
+      // Ignore close errors.
+    }
+  }
+
+  app.quit();
+}
+
 app.on('second-instance', (_event, argv) => {
   if (argv.includes('--show')) {
     showWindow({ focus: true, login: true });
@@ -472,43 +594,52 @@ ipcMain.on('rotbot:close-comments', () => {
   closeCommentsIfOpen();
 });
 
-app.whenReady().then(async () => {
-  if (process.platform === 'darwin' && !showOnStart && app.dock) {
-    app.dock.hide();
-  }
-
-  mainWindow = await createWindow();
-
-  const { enabled: initialEnabled } = readState();
-
-  controlServer = createControlServer({
-    host: HOST,
-    port: PORT,
-    initialEnabled,
-    onShow: showWindow,
-    onHide: hideWindow,
-    onShutdown: shutdownApp,
-    onModeChange: (nextEnabled) => {
-      try {
-        setEnabled(nextEnabled);
-      } catch {
-        // Ignore state persistence failures inside daemon.
-      }
-    },
-  });
-
-  try {
-    await controlServer.start();
-  } catch (err) {
-    // Another instance is already bound to HOST:PORT; exit quietly.
-    if (err && err.code === 'EADDRINUSE') {
-      isQuitting = true;
-      app.quit();
-      return;
+if (!isLogoutOnly) {
+  app.whenReady().then(async () => {
+    if (process.platform === 'darwin' && !showOnStart && app.dock) {
+      app.dock.hide();
     }
-    throw err;
-  }
-});
+
+    const { enabled: initialEnabled, muted: initialMuted } = readState();
+    isUserMuted = initialMuted;
+
+    mainWindow = await createWindow();
+
+    controlServer = createControlServer({
+      host: HOST,
+      port: PORT,
+      initialEnabled,
+      initialMuted,
+      idleTimeoutMs: IDLE_TIMEOUT_MS,
+      onShow: showWindow,
+      onHide: hideWindow,
+      onShutdown: shutdownApp,
+      onLogout: logoutAndQuit,
+      onModeChange: (nextEnabled) => {
+        try {
+          setEnabled(nextEnabled);
+        } catch {
+          // Ignore state persistence failures inside daemon.
+        }
+      },
+      onMuteChange: (nextMuted) => {
+        applyMuteState(nextMuted, { persist: true, showToast: true });
+      },
+    });
+
+    try {
+      await controlServer.start();
+    } catch (err) {
+      // Another instance is already bound to HOST:PORT; exit quietly.
+      if (err && err.code === 'EADDRINUSE') {
+        isQuitting = true;
+        app.quit();
+        return;
+      }
+      throw err;
+    }
+  });
+}
 
 app.on('window-all-closed', () => {
   if (isQuitting) {

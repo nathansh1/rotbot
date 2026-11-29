@@ -249,9 +249,10 @@ const COMMENTS_MODE_CSS = `
   }
 `;
 
-function buildInstallGuardScript(initialAllowed) {
+function buildInstallGuardScript(initialAllowed, initialMuted = false) {
   return `(() => {
     window.__rotbotAllowed = ${Boolean(initialAllowed)};
+    window.__rotbotMuted = ${Boolean(initialMuted)};
 
     function getActiveVideo() {
       const videos = Array.from(document.querySelectorAll('video'));
@@ -376,10 +377,16 @@ function buildInstallGuardScript(initialAllowed) {
         return;
       }
 
-      if (active.muted) {
-        syncInstagramMuteButton();
+      if (window.__rotbotMuted) {
+        try {
+          active.muted = true;
+        } catch {}
+      } else {
+        if (active.muted) {
+          syncInstagramMuteButton();
+        }
+        unmuteVideo(active);
       }
-      unmuteVideo(active);
 
       if (active.paused) {
         try {
@@ -488,10 +495,16 @@ function buildInstallGuardScript(initialAllowed) {
       if (isCurrentlyPaused) {
         window.__rotbotUserPaused = false;
         window.__rotbotPausedVideo = null;
-        if (active.muted) {
-          syncInstagramMuteButton();
+        if (window.__rotbotMuted) {
+          try {
+            active.muted = true;
+          } catch {}
+        } else {
+          if (active.muted) {
+            syncInstagramMuteButton();
+          }
+          unmuteVideo(active);
         }
-        unmuteVideo(active);
         try {
           const playPromise = active.play();
           if (playPromise && typeof playPromise.catch === 'function') {
@@ -509,6 +522,87 @@ function buildInstallGuardScript(initialAllowed) {
       } catch {}
       showToast('Paused');
       return 'paused';
+    };
+
+    window.__rotbotSetMuted = (muted, showMessage = true) => {
+      window.__rotbotMuted = Boolean(muted);
+      const active = getActiveVideo();
+      if (active) {
+        if (window.__rotbotMuted) {
+          try {
+            active.muted = true;
+          } catch {}
+        } else if (window.__rotbotAllowed) {
+          if (active.muted) {
+            syncInstagramMuteButton();
+          }
+          unmuteVideo(active);
+        }
+      }
+      if (showMessage) {
+        showToast(window.__rotbotMuted ? 'Muted' : 'Unmuted');
+      }
+      return window.__rotbotMuted;
+    };
+
+    window.__rotbotNavigateReel = (delta) => {
+      const step = delta >= 0 ? 1 : -1;
+      window.__rotbotUserPaused = false;
+      window.__rotbotPausedVideo = null;
+
+      const videos = Array.from(document.querySelectorAll('video')).sort(
+        (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top
+      );
+      const active = getActiveVideo();
+
+      if (active && videos.length > 0) {
+        const idx = videos.indexOf(active);
+        const targetVideo = videos[idx + step];
+        if (targetVideo && typeof targetVideo.scrollIntoView === 'function') {
+          try {
+            targetVideo.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return true;
+          } catch {}
+        }
+      }
+
+      let scroller = null;
+      if (active) {
+        let el = active.parentElement;
+        while (el && el !== document.body && el !== document.documentElement) {
+          const cs = window.getComputedStyle(el);
+          if (
+            (cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
+            el.scrollHeight > el.clientHeight + 10
+          ) {
+            scroller = el;
+            break;
+          }
+          el = el.parentElement;
+        }
+      }
+
+      const targetScroller = scroller || document.scrollingElement || document.documentElement;
+      const vh = window.innerHeight || 568;
+      if (
+        targetScroller &&
+        targetScroller.scrollHeight > targetScroller.clientHeight + 10 &&
+        typeof targetScroller.scrollBy === 'function'
+      ) {
+        targetScroller.scrollBy({ top: step * vh, behavior: 'smooth' });
+        return true;
+      }
+
+      try {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: step > 0 ? 'ArrowDown' : 'ArrowUp',
+            code: step > 0 ? 'ArrowDown' : 'ArrowUp',
+            bubbles: true,
+          })
+        );
+      } catch {}
+      return false;
     };
 
     window.__rotbotTriggerLike = () => {
@@ -907,10 +1001,16 @@ function buildInstallGuardScript(initialAllowed) {
           return;
         }
         if (target === getActiveVideo()) {
-          if (target.muted) {
-            syncInstagramMuteButton();
+          if (window.__rotbotMuted) {
+            try {
+              target.muted = true;
+            } catch {}
+          } else {
+            if (target.muted) {
+              syncInstagramMuteButton();
+            }
+            unmuteVideo(target);
           }
-          unmuteVideo(target);
         }
       };
 
@@ -1054,6 +1154,30 @@ const TRIGGER_PAUSE_TOGGLE_JS = `(() => {
   return null;
 })();`;
 
+const NEXT_REEL_JS = `(() => {
+  if (typeof window.__rotbotNavigateReel === 'function') {
+    return window.__rotbotNavigateReel(1);
+  }
+  return false;
+})();`;
+
+const PREV_REEL_JS = `(() => {
+  if (typeof window.__rotbotNavigateReel === 'function') {
+    return window.__rotbotNavigateReel(-1);
+  }
+  return false;
+})();`;
+
+function buildSetMutedScript(muted, showMessage = true) {
+  return `(() => {
+    if (typeof window.__rotbotSetMuted === 'function') {
+      return window.__rotbotSetMuted(${Boolean(muted)}, ${Boolean(showMessage)});
+    }
+    window.__rotbotMuted = ${Boolean(muted)};
+    return window.__rotbotMuted;
+  })();`;
+}
+
 const TRIGGER_LIKE_JS = `(() => {
   if (typeof window.__rotbotTriggerLike === 'function') {
     return window.__rotbotTriggerLike();
@@ -1084,6 +1208,9 @@ module.exports = {
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
   TRIGGER_PAUSE_TOGGLE_JS,
+  NEXT_REEL_JS,
+  PREV_REEL_JS,
+  buildSetMutedScript,
   TRIGGER_LIKE_JS,
   TRIGGER_SAVE_JS,
   buildSetCommentsOpenScript,
