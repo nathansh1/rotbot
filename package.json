@@ -1,0 +1,31 @@
+{
+  "name": "rotbot",
+  "version": "0.1.0",
+  "description": "Floating 9:16 Instagram Reels mini-screen synced to Claude Code lifecycle hooks",
+  "main": "app/main.js",
+  "bin": {
+    "rotbot": "./bin/cli.js"
+  },
+  "files": [
+    "app/",
+    "bin/",
+    "lib/",
+    "README.md"
+  ],
+  "scripts": {
+    "start": "electron app/main.js --show",
+    "test": "node --test"
+  },
+  "keywords": [
+    "claude-code",
+    "hooks",
+    "electron",
+    "instagram",
+    "reels",
+    "cli"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "electron": "^45.5.0"
+  }
+}
