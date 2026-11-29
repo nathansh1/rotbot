@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
+const pkg = require('../package.json');
 const {
   AGENT_IDS,
   resolveTargetAgents,
@@ -9,9 +10,9 @@ const {
   getConfiguredAgents,
   getUnconfiguredDetectedAgents,
 } = require('../lib/agents');
-const { ensureRunning, stopDaemon } = require('../lib/daemon');
+const { ensureRunning, stopDaemon, logoutDaemon } = require('../lib/daemon');
 const { checkHealth, postJson } = require('../lib/client');
-const { readState, setEnabled } = require('../lib/state');
+const { readState, setEnabled, setMuted } = require('../lib/state');
 const { BASE_URL } = require('../lib/constants');
 
 function readSessionIdFromStdin(timeoutMs = 150) {
@@ -156,11 +157,15 @@ function printHelp() {
       '  rotbot start                               Launch the floating Reels window (after initial setup)',
       '  rotbot on                                  Enable Reels popup while an agent is thinking',
       '  rotbot off                                 Disable Reels popup (and immediately pause/hide if active)',
+      '  rotbot mute                                Mute Reel audio (persisted in ~/.rotbot/state.json)',
+      '  rotbot unmute                              Unmute Reel audio (persisted in ~/.rotbot/state.json)',
       '  rotbot status                              Show rotmode ON/OFF, daemon status, and configured/detected agents',
+      '  rotbot logout                              Clear saved Instagram login session (persist:rotbot)',
       '  rotbot ensure-running                      Silently start the background Reels daemon (SessionStart hook)',
       '  rotbot hook <start|show|hide|shutdown>     Internal hook bridge (--format silent|json|cursor)',
       '  rotbot stop                                Shut down the background Reels daemon',
       '  rotbot uninstall [--agent <name>] [--all]  Remove rotbot hooks/plugins and stop daemon',
+      '  rotbot --version, -v                       Show installed version',
       '  rotbot help                                Show this help message',
       '',
       `Supported agents: ${AGENT_IDS.join(', ')}`,
@@ -289,12 +294,35 @@ async function cmdSetMode(enabled) {
   console.log(`rotbot: ${enabled ? 'ON' : 'OFF'}`);
 }
 
-async function cmdStatus() {
-  const { enabled } = readState();
-  const running = await checkHealth();
+async function cmdSetMute(muted) {
+  setMuted(muted);
+
+  if (await checkHealth()) {
+    try {
+      await postJson('/mute', { muted });
+    } catch {
+      // State is already persisted; daemon will pick it up on next start.
+    }
+  }
+
+  console.log(`rotbot: ${muted ? 'MUTED' : 'UNMUTED'}`);
+}
+
+async function cmdLogout() {
+  await logoutDaemon();
   console.log(
-    `rotbot: ${enabled ? 'ON' : 'OFF'} (daemon ${running ? 'running' : 'stopped'})`
+    'Cleared Instagram session (persist:rotbot). Run `rotbot init` to log in again.'
   );
+}
+
+async function cmdStatus() {
+  const { enabled, muted } = readState();
+  const running = await checkHealth();
+  const details = [`daemon ${running ? 'running' : 'stopped'}`];
+  if (muted) {
+    details.push('muted');
+  }
+  console.log(`rotbot: ${enabled ? 'ON' : 'OFF'} (${details.join(', ')})`);
 
   const configured = getConfiguredAgents();
   if (configured.length > 0) {
@@ -373,8 +401,22 @@ async function main() {
     case 'off':
       await cmdSetMode(false);
       break;
+    case 'mute':
+      await cmdSetMute(true);
+      break;
+    case 'unmute':
+      await cmdSetMute(false);
+      break;
+    case 'logout':
+      await cmdLogout();
+      break;
     case 'status':
       await cmdStatus();
+      break;
+    case 'version':
+    case '--version':
+    case '-v':
+      console.log(`rotbot v${pkg.version}`);
       break;
     case 'ensure-running':
       await cmdEnsureRunning();
