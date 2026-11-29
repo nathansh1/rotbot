@@ -77,6 +77,12 @@ const INJECTED_CSS = `
     display: none !important;
   }
 
+  /* Keep page blacked out (with layout intact) until pure video mode activates */
+  html.rotbot-reels-view:not(.rotbot-reels-pure) body > *:not(#rotbot-topbar) {
+    visibility: hidden !important;
+    opacity: 0 !important;
+  }
+
   /* Once at least one <video> exists on /reels/, hide EVERYTHING except the video chain & #rotbot-topbar */
   html.rotbot-reels-pure body :not(#rotbot-topbar):not(#rotbot-topbar *):not(video):not(source):not(:has(video)):not(script):not(style):not(link) {
     display: none !important;

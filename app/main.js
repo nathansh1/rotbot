@@ -245,6 +245,7 @@ async function createWindow() {
     await injectPageEnhancements(win);
   };
 
+  win.webContents.on('dom-ready', handleNavigation);
   win.webContents.on('did-navigate', handleNavigation);
   win.webContents.on('did-finish-load', handleNavigation);
   win.webContents.on('did-navigate-in-page', handleNavigation);
