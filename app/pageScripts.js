@@ -558,25 +558,22 @@ function buildInstallGuardScript(initialAllowed) {
       });
     }
 
-    window.__rotbotSetCommentsOpen = (open) => {
-      window.__rotbotCommentsOpen = Boolean(open);
-
-      if (window.__rotbotCommentsOpen) {
-        const found = findActionButtonOnActiveReel([
-          'svg[aria-label="Comment" i]',
-          'button[aria-label="Comment" i]',
-          '[role="button"][aria-label="Comment" i]',
-        ]);
-        if (found && found.clickable && typeof found.clickable.click === 'function') {
-          try {
-            found.clickable.click();
-          } catch {}
-        }
-        markVideoLayoutAncestors();
-        showToast('Comments');
-        return true;
+    function clickActiveCommentButton() {
+      const found = findActionButtonOnActiveReel([
+        'svg[aria-label="Comment" i]',
+        'button[aria-label="Comment" i]',
+        '[role="button"][aria-label="Comment" i]',
+      ]);
+      if (found && found.clickable && typeof found.clickable.click === 'function') {
+        try {
+          found.clickable.click();
+          return true;
+        } catch {}
       }
+      return false;
+    }
 
+    function closeOpenCommentsDialog() {
       const markedPanel = document.querySelector('[data-rotbot-comments="1"]');
       const closeMatch =
         (markedPanel &&
@@ -592,19 +589,112 @@ function buildInstallGuardScript(initialAllowed) {
         if (closeBtn && typeof closeBtn.click === 'function') {
           try {
             closeBtn.click();
+            return true;
           } catch {}
         }
-      } else {
-        const found = findActionButtonOnActiveReel([
-          'svg[aria-label="Comment" i]',
-          'button[aria-label="Comment" i]',
-          '[role="button"][aria-label="Comment" i]',
-        ]);
-        if (found && found.clickable && typeof found.clickable.click === 'function') {
-          try {
-            found.clickable.click();
-          } catch {}
+      }
+      return false;
+    }
+
+    function scheduleCommentsFollow() {
+      if (!window.__rotbotCommentsOpen) {
+        return;
+      }
+
+      const activeVideo = getActiveVideo();
+      const currentPath = window.location.pathname;
+      const panel = findCommentsPanel();
+      const videoChanged = Boolean(
+        activeVideo && activeVideo !== window.__rotbotCommentsVideo
+      );
+      const pathChanged = Boolean(
+        currentPath.startsWith('/reels') &&
+          window.__rotbotCommentsPath &&
+          currentPath !== window.__rotbotCommentsPath
+      );
+      const dismissedAfterOpen = Boolean(
+        window.__rotbotSawPanelForCurrentVideo && !panel
+      );
+
+      if (!videoChanged && !pathChanged && !dismissedAfterOpen) {
+        return;
+      }
+
+      if (window.__rotbotCommentsFollowTimer) {
+        clearTimeout(window.__rotbotCommentsFollowTimer);
+      }
+
+      window.__rotbotCommentsFollowTimer = setTimeout(() => {
+        window.__rotbotCommentsFollowTimer = null;
+        if (!window.__rotbotCommentsOpen) {
+          return;
         }
+
+        const latestVideo = getActiveVideo();
+        const latestPath = window.location.pathname;
+        const latestPanel = findCommentsPanel();
+        const stillDifferent =
+          (latestVideo && latestVideo !== window.__rotbotCommentsVideo) ||
+          (latestPath.startsWith('/reels') &&
+            window.__rotbotCommentsPath &&
+            latestPath !== window.__rotbotCommentsPath);
+        const stillDismissed = Boolean(
+          window.__rotbotSawPanelForCurrentVideo && !latestPanel
+        );
+
+        if (!stillDifferent && !stillDismissed) {
+          return;
+        }
+
+        const closedOld = Boolean(stillDifferent && latestPanel && closeOpenCommentsDialog());
+        if (closedOld) {
+          clearCommentsMarkers();
+        }
+
+        window.__rotbotCommentsVideo = latestVideo;
+        window.__rotbotCommentsPath = latestPath;
+        window.__rotbotSawPanelForCurrentVideo = false;
+
+        const openNext = () => {
+          if (!window.__rotbotCommentsOpen) {
+            return;
+          }
+          clickActiveCommentButton();
+          markVideoLayoutAncestors();
+        };
+
+        if (closedOld) {
+          setTimeout(openNext, 60);
+        } else {
+          openNext();
+        }
+      }, 180);
+    }
+
+    window.__rotbotSetCommentsOpen = (open) => {
+      window.__rotbotCommentsOpen = Boolean(open);
+
+      if (window.__rotbotCommentsFollowTimer) {
+        clearTimeout(window.__rotbotCommentsFollowTimer);
+        window.__rotbotCommentsFollowTimer = null;
+      }
+
+      if (window.__rotbotCommentsOpen) {
+        window.__rotbotCommentsVideo = getActiveVideo();
+        window.__rotbotCommentsPath = window.location.pathname;
+        window.__rotbotSawPanelForCurrentVideo = false;
+        clickActiveCommentButton();
+        markVideoLayoutAncestors();
+        showToast('Comments');
+        return true;
+      }
+
+      window.__rotbotCommentsVideo = null;
+      window.__rotbotCommentsPath = null;
+      window.__rotbotSawPanelForCurrentVideo = false;
+
+      if (!closeOpenCommentsDialog()) {
+        clickActiveCommentButton();
       }
 
       clearCommentsMarkers();
@@ -621,6 +711,7 @@ function buildInstallGuardScript(initialAllowed) {
         const panel = findCommentsPanel();
         clearCommentsMarkers();
         if (panel) {
+          window.__rotbotSawPanelForCurrentVideo = true;
           panel.dataset.rotbotComments = '1';
           if (!panel.dataset.rotbotCloseBound) {
             panel.dataset.rotbotCloseBound = '1';
@@ -641,6 +732,7 @@ function buildInstallGuardScript(initialAllowed) {
             });
           }
         }
+        scheduleCommentsFollow();
       } else {
         clearCommentsMarkers();
       }
@@ -780,6 +872,21 @@ function buildInstallGuardScript(initialAllowed) {
       }
 
       window.addEventListener('popstate', scheduleSync);
+      document.addEventListener(
+        'scroll',
+        (event) => {
+          const target = event.target;
+          if (
+            target &&
+            typeof target.closest === 'function' &&
+            target.closest('[data-rotbot-comments="1"]')
+          ) {
+            return;
+          }
+          scheduleSync();
+        },
+        true
+      );
     }
   })();`;
 }
