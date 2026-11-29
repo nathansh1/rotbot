@@ -264,16 +264,192 @@ function buildInstallGuardScript(initialAllowed) {
 
     window.__rotbotEnforcePlayback = enforcePlaybackState;
 
+    function showToast(message) {
+      const root = document.documentElement;
+      if (!root || !message) {
+        return;
+      }
+
+      let toast = document.getElementById('rotbot-toast');
+      if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'rotbot-toast';
+        toast.style.cssText = [
+          'position: fixed',
+          'left: 50%',
+          'bottom: 22px',
+          'transform: translateX(-50%)',
+          'z-index: 2147483647',
+          'padding: 6px 14px',
+          'border-radius: 999px',
+          'background: rgba(18, 18, 18, 0.86)',
+          'color: #fff',
+          'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+          'font-size: 12px',
+          'font-weight: 600',
+          'letter-spacing: 0.02em',
+          'pointer-events: none',
+          'box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4)',
+          'opacity: 0',
+          'transition: opacity 140ms ease',
+        ].join(';');
+        root.appendChild(toast);
+      }
+
+      toast.textContent = message;
+      toast.style.opacity = '1';
+
+      if (window.__rotbotToastTimer) {
+        clearTimeout(window.__rotbotToastTimer);
+      }
+      window.__rotbotToastTimer = setTimeout(() => {
+        if (toast) {
+          toast.style.opacity = '0';
+        }
+      }, 1100);
+    }
+
+    function findActionButtonOnActiveReel(selectors) {
+      const activeVideo = getActiveVideo();
+
+      if (activeVideo) {
+        let el = activeVideo.parentElement;
+        while (el && el !== document.body && el !== document.documentElement) {
+          if (el.querySelectorAll('video').length > 1) {
+            break;
+          }
+          for (const selector of selectors) {
+            const match = el.querySelector(selector);
+            if (match) {
+              const clickable = match.closest('button, [role="button"]') || match;
+              return { match, clickable };
+            }
+          }
+          el = el.parentElement;
+        }
+      }
+
+      for (const selector of selectors) {
+        const match = document.querySelector(selector);
+        if (match) {
+          const clickable = match.closest('button, [role="button"]') || match;
+          return { match, clickable };
+        }
+      }
+
+      return null;
+    }
+
+    window.__rotbotShowToast = showToast;
+
+    window.__rotbotTriggerLike = () => {
+      const found = findActionButtonOnActiveReel([
+        'svg[aria-label="Unlike" i]',
+        'button[aria-label="Unlike" i]',
+        '[role="button"][aria-label="Unlike" i]',
+        'svg[aria-label="Like" i]',
+        'button[aria-label="Like" i]',
+        '[role="button"][aria-label="Like" i]',
+      ]);
+      if (!found || !found.clickable || typeof found.clickable.click !== 'function') {
+        return null;
+      }
+
+      const label = (found.match.getAttribute('aria-label') || '').toLowerCase();
+      const nextToast = label === 'unlike' ? 'Unliked' : 'Liked';
+      try {
+        found.clickable.click();
+      } catch {
+        return null;
+      }
+      showToast(nextToast);
+      return nextToast;
+    };
+
+    window.__rotbotTriggerSave = () => {
+      const found = findActionButtonOnActiveReel([
+        'svg[aria-label="Remove" i]',
+        'button[aria-label="Remove" i]',
+        '[role="button"][aria-label="Remove" i]',
+        'svg[aria-label="Save" i]',
+        'button[aria-label="Save" i]',
+        '[role="button"][aria-label="Save" i]',
+      ]);
+      if (!found || !found.clickable || typeof found.clickable.click !== 'function') {
+        return null;
+      }
+
+      const label = (found.match.getAttribute('aria-label') || '').toLowerCase();
+      const nextToast = label === 'remove' ? 'Removed' : 'Saved';
+      try {
+        found.clickable.click();
+      } catch {
+        return null;
+      }
+      showToast(nextToast);
+      return nextToast;
+    };
+
+    window.__rotbotSetCommentsOpen = (open) => {
+      window.__rotbotCommentsOpen = Boolean(open);
+      markVideoLayoutAncestors();
+
+      if (window.__rotbotCommentsOpen) {
+        const found = findActionButtonOnActiveReel([
+          'svg[aria-label="Comment" i]',
+          'button[aria-label="Comment" i]',
+          '[role="button"][aria-label="Comment" i]',
+        ]);
+        if (found && found.clickable && typeof found.clickable.click === 'function') {
+          try {
+            found.clickable.click();
+          } catch {}
+        }
+        showToast('Comments');
+        return true;
+      }
+
+      const closeMatch = document.querySelector(
+        '[role="dialog"] svg[aria-label="Close" i], [role="dialog"] button[aria-label="Close" i], [role="dialog"] [role="button"][aria-label="Close" i]'
+      );
+      if (closeMatch) {
+        const closeBtn = closeMatch.closest('button, [role="button"]') || closeMatch;
+        if (closeBtn && typeof closeBtn.click === 'function') {
+          try {
+            closeBtn.click();
+          } catch {}
+        }
+      } else {
+        const found = findActionButtonOnActiveReel([
+          'svg[aria-label="Comment" i]',
+          'button[aria-label="Comment" i]',
+          '[role="button"][aria-label="Comment" i]',
+        ]);
+        if (found && found.clickable && typeof found.clickable.click === 'function') {
+          try {
+            found.clickable.click();
+          } catch {}
+        }
+      }
+
+      markVideoLayoutAncestors();
+      return false;
+    };
+
     function markVideoLayoutAncestors() {
       const videos = Array.from(document.querySelectorAll('video'));
       const isReels = window.location.pathname.startsWith('/reels');
-      document.documentElement.classList.toggle('rotbot-reels-view', isReels);
+      const commentsOpen = Boolean(window.__rotbotCommentsOpen);
+      document.documentElement.classList.toggle(
+        'rotbot-reels-view',
+        isReels && !commentsOpen
+      );
       document.documentElement.classList.toggle(
         'rotbot-reels-pure',
-        isReels && videos.length > 0
+        isReels && !commentsOpen && videos.length > 0
       );
 
-      if (!isReels || videos.length === 0) {
+      if (!isReels || commentsOpen || videos.length === 0) {
         return;
       }
 
@@ -457,9 +633,35 @@ const PAUSE_ALL_VIDEOS_JS = `(() => {
   return true;
 })();`;
 
+const TRIGGER_LIKE_JS = `(() => {
+  if (typeof window.__rotbotTriggerLike === 'function') {
+    return window.__rotbotTriggerLike();
+  }
+  return null;
+})();`;
+
+const TRIGGER_SAVE_JS = `(() => {
+  if (typeof window.__rotbotTriggerSave === 'function') {
+    return window.__rotbotTriggerSave();
+  }
+  return null;
+})();`;
+
+function buildSetCommentsOpenScript(open) {
+  return `(() => {
+    if (typeof window.__rotbotSetCommentsOpen === 'function') {
+      return window.__rotbotSetCommentsOpen(${Boolean(open)});
+    }
+    return false;
+  })();`;
+}
+
 module.exports = {
   INJECTED_CSS,
   buildInstallGuardScript,
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
+  TRIGGER_LIKE_JS,
+  TRIGGER_SAVE_JS,
+  buildSetCommentsOpenScript,
 };

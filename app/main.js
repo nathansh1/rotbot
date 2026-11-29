@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('path');
-const { app, BrowserWindow, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, screen } = require('electron');
 const {
   HOST,
   PORT,
@@ -10,6 +10,7 @@ const {
   PARTITION,
   WINDOW_WIDTH,
   WINDOW_HEIGHT,
+  COMMENTS_WINDOW_WIDTH,
   LOGIN_WINDOW_WIDTH,
   LOGIN_WINDOW_HEIGHT,
   WINDOW_MARGIN,
@@ -21,6 +22,9 @@ const {
   buildInstallGuardScript,
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
+  TRIGGER_LIKE_JS,
+  TRIGGER_SAVE_JS,
+  buildSetCommentsOpenScript,
 } = require('./pageScripts');
 
 // Allow unmuted programmatic video.play() when Claude triggers POST /show.
@@ -38,7 +42,14 @@ let mainWindow = null;
 let mainUserAgent = '';
 let controlServer = null;
 let isWindowVisible = false;
+let isCommentsOpen = false;
+let shortcutsRegistered = false;
 let isQuitting = false;
+
+const SHORTCUT_LIKE = 'Control+Alt+L';
+const SHORTCUT_SAVE = 'Control+Alt+S';
+const SHORTCUT_COMMENTS = 'Control+Alt+C';
+const ACTIVE_SHORTCUTS = [SHORTCUT_LIKE, SHORTCUT_SAVE, SHORTCUT_COMMENTS];
 
 function getBottomRightPosition(width = WINDOW_WIDTH, height = WINDOW_HEIGHT) {
   const { workArea } = screen.getPrimaryDisplay();
@@ -101,6 +112,112 @@ function applyWindowSize(win, width, height) {
   win.setResizable(false);
 }
 
+function setWindowWidthAnchoredRight(win, width, height = WINDOW_HEIGHT) {
+  if (!win || win.isDestroyed()) {
+    return;
+  }
+  const current = win.getBounds();
+  if (current.width === width && current.height === height) {
+    return;
+  }
+  const { workArea } = screen.getPrimaryDisplay();
+  const rightEdge = current.x + current.width;
+  const nextX = Math.max(workArea.x, Math.round(rightEdge - width));
+  win.setResizable(true);
+  win.setBounds({ x: nextX, y: current.y, width, height }, false);
+  win.setResizable(false);
+}
+
+async function triggerActiveReelAction(script) {
+  if (!mainWindow || mainWindow.isDestroyed() || !isWindowVisible) {
+    return;
+  }
+  try {
+    await mainWindow.webContents.executeJavaScript(script, true);
+  } catch {
+    // Ignore if page is not ready.
+  }
+}
+
+async function toggleComments() {
+  if (!mainWindow || mainWindow.isDestroyed() || !isWindowVisible) {
+    return;
+  }
+
+  isCommentsOpen = !isCommentsOpen;
+  if (isCommentsOpen) {
+    setWindowWidthAnchoredRight(mainWindow, COMMENTS_WINDOW_WIDTH, WINDOW_HEIGHT);
+    await triggerActiveReelAction(buildSetCommentsOpenScript(true));
+  } else {
+    await triggerActiveReelAction(buildSetCommentsOpenScript(false));
+    setWindowWidthAnchoredRight(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
+  }
+}
+
+async function closeCommentsIfOpen() {
+  if (!isCommentsOpen) {
+    return;
+  }
+  isCommentsOpen = false;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      await mainWindow.webContents.executeJavaScript(
+        buildSetCommentsOpenScript(false),
+        true
+      );
+    } catch {
+      // Ignore if page is not ready.
+    }
+    setWindowWidthAnchoredRight(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
+  }
+}
+
+function registerActiveShortcuts() {
+  if (shortcutsRegistered || !isWindowVisible) {
+    return;
+  }
+
+  try {
+    globalShortcut.register(SHORTCUT_LIKE, () => {
+      triggerActiveReelAction(TRIGGER_LIKE_JS);
+    });
+  } catch {
+    // Ignore if accelerator is unavailable.
+  }
+
+  try {
+    globalShortcut.register(SHORTCUT_SAVE, () => {
+      triggerActiveReelAction(TRIGGER_SAVE_JS);
+    });
+  } catch {
+    // Ignore if accelerator is unavailable.
+  }
+
+  try {
+    globalShortcut.register(SHORTCUT_COMMENTS, () => {
+      toggleComments();
+    });
+  } catch {
+    // Ignore if accelerator is unavailable.
+  }
+
+  shortcutsRegistered = true;
+}
+
+function unregisterActiveShortcuts() {
+  if (!shortcutsRegistered) {
+    return;
+  }
+  for (const accelerator of ACTIVE_SHORTCUTS) {
+    try {
+      globalShortcut.unregister(accelerator);
+    } catch {
+      // Ignore unregister errors during shutdown.
+    }
+  }
+  shortcutsRegistered = false;
+}
+
 async function syncAuthRouteAndSize(win) {
   if (!win || win.isDestroyed()) {
     return;
@@ -125,7 +242,14 @@ async function syncAuthRouteAndSize(win) {
   }
 
   if (pathname.startsWith('/reels')) {
-    applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
+    if (isCommentsOpen) {
+      setWindowWidthAnchoredRight(win, COMMENTS_WINDOW_WIDTH, WINDOW_HEIGHT);
+    } else {
+      applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
+    }
+    if (isWindowVisible) {
+      registerActiveShortcuts();
+    }
   }
 }
 
@@ -156,12 +280,18 @@ async function showWindow({ focus = false, login = false } = {}) {
   const pathname = parsePathname(mainWindow.webContents.getURL());
 
   if (!loggedIn) {
+    isCommentsOpen = false;
+    unregisterActiveShortcuts();
     applyWindowSize(mainWindow, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
     if (!isAuthPathname(pathname)) {
       mainWindow.loadURL(LOGIN_URL, { userAgent: mainUserAgent });
     }
   } else {
-    applyWindowSize(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
+    if (isCommentsOpen) {
+      setWindowWidthAnchoredRight(mainWindow, COMMENTS_WINDOW_WIDTH, WINDOW_HEIGHT);
+    } else {
+      applyWindowSize(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
+    }
     if (!pathname.startsWith('/reels')) {
       mainWindow.loadURL(REELS_URL, { userAgent: mainUserAgent });
     }
@@ -175,6 +305,7 @@ async function showWindow({ focus = false, login = false } = {}) {
   }
 
   if (loggedIn) {
+    registerActiveShortcuts();
     try {
       await mainWindow.webContents.executeJavaScript(PLAY_ACTIVE_VIDEO_JS, true);
     } catch {
@@ -189,6 +320,8 @@ async function hideWindow() {
   }
 
   isWindowVisible = false;
+  unregisterActiveShortcuts();
+  await closeCommentsIfOpen();
   mainWindow.webContents.setAudioMuted(true);
   try {
     await mainWindow.webContents.executeJavaScript(PAUSE_ALL_VIDEOS_JS, true);
@@ -213,6 +346,7 @@ async function createWindow() {
     resizable: false,
     show: false,
     alwaysOnTop: true,
+    acceptFirstMouse: true,
     skipTaskbar: true,
     hasShadow: true,
     backgroundColor: '#000000',
@@ -307,6 +441,10 @@ app.on('second-instance', (_event, argv) => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+});
+
+app.on('will-quit', () => {
+  unregisterActiveShortcuts();
 });
 
 ipcMain.on('rotbot:hide', () => {

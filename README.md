@@ -24,6 +24,16 @@ rotbot init
 
 Toggle Reels right inside Claude Code with `!rotbot off`, `!rotbot on`, or `!rotbot status`.
 
+## Overlay Shortcuts (Active Only While Visible)
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Option+L` (`Control+Alt+L`) | Like / Unlike the active Reel |
+| `Ctrl+Option+S` (`Control+Alt+S`) | Save / Remove the active Reel |
+| `Ctrl+Option+C` (`Control+Alt+C`) | Toggle Comments (expands overlay `320px -> 620px`) |
+
+Shortcuts are registered only while the Reels overlay is visible and unregistered immediately on hide or quit.
+
 ## Claude Code Hooks
 
 | Event | Type | Target |
