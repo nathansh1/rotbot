@@ -87,7 +87,11 @@ function createControlServer({
         activeSessions.add(sessionId);
       }
       try {
-        await onShow({ focus: Boolean(body.focus), sessionId });
+        await onShow({
+          focus: Boolean(body.focus),
+          login: Boolean(body.login),
+          sessionId,
+        });
       } catch {
         // Never fail the Claude Code hook response.
       }

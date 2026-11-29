@@ -83,7 +83,7 @@ async function cmdInit() {
   }
 
   console.log('Opening rotbot window so you can log into Instagram once...');
-  const { running } = await ensureRunning({ show: true });
+  const { running } = await ensureRunning({ show: true, login: true });
 
   if (running) {
     console.log(`rotbot daemon is running at ${BASE_URL}.`);

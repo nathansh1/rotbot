@@ -51,7 +51,7 @@ test('POST /show and POST /hide invoke callbacks and track sessions', async () =
     assert.equal(hideRes.statusCode, 200);
 
     assert.deepEqual(events, [
-      { type: 'show', focus: false, sessionId: 'sess-1' },
+      { type: 'show', focus: false, login: false, sessionId: 'sess-1' },
       { type: 'hide', sessionId: 'sess-1' },
     ]);
     assert.equal(control.activeSessions.has('sess-1'), true);

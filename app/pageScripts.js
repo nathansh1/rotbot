@@ -1,7 +1,8 @@
 'use strict';
 
 const INJECTED_CSS = `
-  html, body {
+  html.rotbot-reels-view,
+  html.rotbot-reels-view body {
     background-color: #000 !important;
     overflow-x: hidden !important;
   }
@@ -32,12 +33,13 @@ const INJECTED_CSS = `
   }
 
   #rotbot-topbar-label {
-    color: rgba(255, 255, 255, 0.75);
+    color: rgba(255, 255, 255, 0.85);
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: lowercase;
     pointer-events: none;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
   }
 
   #rotbot-hide-btn {
@@ -50,14 +52,14 @@ const INJECTED_CSS = `
     line-height: 20px;
     text-align: center;
     padding: 0;
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.55);
     color: #fff;
     font-size: 13px;
     cursor: pointer;
   }
 
   #rotbot-hide-btn:hover {
-    background: rgba(255, 255, 255, 0.35);
+    background: rgba(0, 0, 0, 0.8);
   }
 
   /* Hide extra desktop Instagram chrome when viewing Reels */

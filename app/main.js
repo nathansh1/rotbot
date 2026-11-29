@@ -6,9 +6,12 @@ const {
   HOST,
   PORT,
   REELS_URL,
+  LOGIN_URL,
   PARTITION,
   WINDOW_WIDTH,
   WINDOW_HEIGHT,
+  LOGIN_WINDOW_WIDTH,
+  LOGIN_WINDOW_HEIGHT,
   WINDOW_MARGIN,
 } = require('../lib/constants');
 const { createControlServer } = require('./server');
@@ -31,15 +34,16 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow = null;
+let mainUserAgent = '';
 let controlServer = null;
 let isWindowVisible = false;
 let isQuitting = false;
 
-function getBottomRightPosition() {
+function getBottomRightPosition(width = WINDOW_WIDTH, height = WINDOW_HEIGHT) {
   const { workArea } = screen.getPrimaryDisplay();
   return {
-    x: Math.round(workArea.x + workArea.width - WINDOW_WIDTH - WINDOW_MARGIN),
-    y: Math.round(workArea.y + workArea.height - WINDOW_HEIGHT - WINDOW_MARGIN),
+    x: Math.round(workArea.x + workArea.width - width - WINDOW_MARGIN),
+    y: Math.round(workArea.y + workArea.height - height - WINDOW_MARGIN),
   };
 }
 
@@ -48,6 +52,80 @@ function getCleanUserAgent(win) {
   return defaultUa
     .replace(/\sElectron\/[^\s]+/g, '')
     .replace(/\srotbot\/[^\s]+/gi, '');
+}
+
+async function hasInstagramSession(win) {
+  if (!win || win.isDestroyed()) {
+    return false;
+  }
+  try {
+    const cookies = await win.webContents.session.cookies.get({
+      url: 'https://www.instagram.com',
+      name: 'sessionid',
+    });
+    return cookies.some((cookie) => Boolean(cookie && cookie.value));
+  } catch {
+    return false;
+  }
+}
+
+function parsePathname(urlStr) {
+  try {
+    return new URL(urlStr).pathname;
+  } catch {
+    return '';
+  }
+}
+
+function isAuthPathname(pathname) {
+  return (
+    pathname.startsWith('/accounts/') ||
+    pathname.startsWith('/challenge/') ||
+    pathname.startsWith('/consent/') ||
+    pathname.startsWith('/oauth/')
+  );
+}
+
+function applyWindowSize(win, width, height) {
+  if (!win || win.isDestroyed()) {
+    return;
+  }
+  const current = win.getBounds();
+  if (current.width === width && current.height === height) {
+    return;
+  }
+  const { x, y } = getBottomRightPosition(width, height);
+  win.setResizable(true);
+  win.setBounds({ x, y, width, height }, false);
+  win.setResizable(false);
+}
+
+async function syncAuthRouteAndSize(win) {
+  if (!win || win.isDestroyed()) {
+    return;
+  }
+
+  const currentUrl = win.webContents.getURL();
+  const pathname = parsePathname(currentUrl);
+  const loggedIn = await hasInstagramSession(win);
+
+  if (!loggedIn) {
+    applyWindowSize(win, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
+    if (pathname.startsWith('/reels')) {
+      win.loadURL(LOGIN_URL, { userAgent: mainUserAgent });
+    }
+    return;
+  }
+
+  if (pathname === '/' || pathname === '') {
+    applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
+    win.loadURL(REELS_URL, { userAgent: mainUserAgent });
+    return;
+  }
+
+  if (pathname.startsWith('/reels')) {
+    applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
+  }
 }
 
 async function injectPageEnhancements(win) {
@@ -65,12 +143,27 @@ async function injectPageEnhancements(win) {
   }
 }
 
-async function showWindow({ focus = false } = {}) {
+async function showWindow({ focus = false, login = false } = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
 
   isWindowVisible = true;
+
+  const loggedIn = await hasInstagramSession(mainWindow);
+  const pathname = parsePathname(mainWindow.webContents.getURL());
+
+  if (!loggedIn) {
+    applyWindowSize(mainWindow, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
+    if (!isAuthPathname(pathname)) {
+      mainWindow.loadURL(LOGIN_URL, { userAgent: mainUserAgent });
+    }
+  } else {
+    applyWindowSize(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
+    if (!pathname.startsWith('/reels')) {
+      mainWindow.loadURL(REELS_URL, { userAgent: mainUserAgent });
+    }
+  }
 
   if (focus) {
     mainWindow.show();
@@ -79,10 +172,12 @@ async function showWindow({ focus = false } = {}) {
     mainWindow.showInactive();
   }
 
-  try {
-    await mainWindow.webContents.executeJavaScript(PLAY_ACTIVE_VIDEO_JS, true);
-  } catch {
-    // Ignore if page is still loading.
+  if (loggedIn) {
+    try {
+      await mainWindow.webContents.executeJavaScript(PLAY_ACTIVE_VIDEO_JS, true);
+    } catch {
+      // Ignore if page is still loading.
+    }
   }
 }
 
@@ -103,8 +198,8 @@ async function hideWindow() {
   }
 }
 
-function createWindow() {
-  const { x, y } = getBottomRightPosition();
+async function createWindow() {
+  const { x, y } = getBottomRightPosition(WINDOW_WIDTH, WINDOW_HEIGHT);
 
   const win = new BrowserWindow({
     width: WINDOW_WIDTH,
@@ -132,23 +227,23 @@ function createWindow() {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   }
 
-  const userAgent = getCleanUserAgent(win);
-  win.webContents.setUserAgent(userAgent);
+  mainUserAgent = getCleanUserAgent(win);
+  win.webContents.setUserAgent(mainUserAgent);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://www.instagram.com/')) {
-      win.loadURL(url, { userAgent });
+      win.loadURL(url, { userAgent: mainUserAgent });
     }
     return { action: 'deny' };
   });
 
-  win.webContents.on('did-finish-load', () => {
-    injectPageEnhancements(win);
-  });
+  const handleNavigation = async () => {
+    await syncAuthRouteAndSize(win);
+    await injectPageEnhancements(win);
+  };
 
-  win.webContents.on('did-navigate-in-page', () => {
-    injectPageEnhancements(win);
-  });
+  win.webContents.on('did-finish-load', handleNavigation);
+  win.webContents.on('did-navigate-in-page', handleNavigation);
 
   win.on('close', (event) => {
     if (!isQuitting) {
@@ -157,11 +252,18 @@ function createWindow() {
     }
   });
 
-  win.loadURL(REELS_URL, { userAgent });
+  const loggedIn = await hasInstagramSession(win);
+  if (loggedIn) {
+    applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
+    win.loadURL(REELS_URL, { userAgent: mainUserAgent });
+  } else {
+    applyWindowSize(win, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
+    win.loadURL(LOGIN_URL, { userAgent: mainUserAgent });
+  }
 
   if (showOnStart) {
     win.once('ready-to-show', () => {
-      showWindow({ focus: true });
+      showWindow({ focus: true, login: !loggedIn });
     });
   }
 
@@ -193,7 +295,7 @@ async function shutdownApp() {
 
 app.on('second-instance', (_event, argv) => {
   if (argv.includes('--show')) {
-    showWindow({ focus: true });
+    showWindow({ focus: true, login: true });
   }
 });
 
@@ -210,7 +312,7 @@ app.whenReady().then(async () => {
     app.dock.hide();
   }
 
-  mainWindow = createWindow();
+  mainWindow = await createWindow();
 
   controlServer = createControlServer({
     host: HOST,
