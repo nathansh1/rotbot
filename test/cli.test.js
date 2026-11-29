@@ -74,6 +74,12 @@ test('rotbot --help prints usage and exits 0', async () => {
   assert.match(res.stdout, /rotbot hook/);
   assert.match(res.stdout, /rotbot stop/);
   assert.match(res.stdout, /rotbot uninstall/);
+  assert.match(res.stdout, /Ctrl\+Alt\+P/);
+  assert.match(res.stdout, /Ctrl\+Alt\+M/);
+  assert.match(res.stdout, /Ctrl\+Alt\+Down/);
+  assert.match(res.stdout, /Ctrl\+Alt\+L/);
+  assert.match(res.stdout, /Ctrl\+Alt\+S/);
+  assert.match(res.stdout, /Ctrl\+Alt\+C/);
 });
 
 test('rotbot ensure-running produces zero stdout/stderr, exits 0, and registers session_id', async () => {
