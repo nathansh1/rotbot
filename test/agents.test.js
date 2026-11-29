@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const claude = require('../lib/agents/claude');
 const gemini = require('../lib/agents/gemini');
+const antigravity = require('../lib/agents/antigravity');
 const codex = require('../lib/agents/codex');
 const cursor = require('../lib/agents/cursor');
 const opencode = require('../lib/agents/opencode');
@@ -212,11 +213,55 @@ test('claude adapter detects installed hooks accurately', () => {
   }
 });
 
-test('registry resolves explicit agents, --all, and rejects unknown agent IDs', () => {
+test('antigravity adapter installs, preserves sibling named hooks, and uninstalls cleanly', () => {
+  const dir = makeTempDir();
+  const hooksPath = path.join(dir, '.gemini', 'config', 'hooks.json');
+  try {
+    fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
+    fs.writeFileSync(
+      hooksPath,
+      JSON.stringify(
+        {
+          'lint-checker': {
+            Stop: [{ type: 'command', command: 'echo lint' }],
+          },
+        },
+        null,
+        2
+      )
+    );
+
+    const first = antigravity.install(hooksPath);
+    assert.equal(first.added, 3);
+    assert.equal(antigravity.isInstalled(hooksPath), true);
+
+    const second = antigravity.install(hooksPath);
+    assert.equal(second.added, 0);
+
+    const installed = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    assert.deepEqual(Object.keys(installed).sort(), ['lint-checker', 'rotbot']);
+    assert.equal(
+      installed.rotbot.PreInvocation[0].command,
+      'rotbot hook show --format json'
+    );
+
+    const removed = antigravity.uninstall(hooksPath);
+    assert.equal(removed.removed, 3);
+    assert.equal(antigravity.isInstalled(hooksPath), false);
+
+    const after = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    assert.deepEqual(Object.keys(after), ['lint-checker']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('registry resolves explicit agents, agy alias, --all, and rejects unknown agent IDs', () => {
   assert.deepEqual(resolveTargetAgents({ all: true }), AGENT_IDS);
-  assert.deepEqual(resolveTargetAgents({ agents: ['gemini', 'codex', 'gemini'] }), [
-    'gemini',
-    'codex',
-  ]);
+  assert.deepEqual(
+    resolveTargetAgents({ agents: ['gemini', 'agy', 'antigravity', 'codex'] }),
+    ['gemini', 'antigravity', 'codex']
+  );
+  assert.equal(getAgent('agy').id, 'antigravity');
   assert.throws(() => getAgent('nonexistent'), /Unknown agent/);
 });

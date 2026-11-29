@@ -15,6 +15,7 @@ function makeIsolatedEnv(dir, extra = {}) {
   return {
     ROTBOT_SETTINGS_PATH: path.join(dir, '.claude', 'settings.json'),
     ROTBOT_GEMINI_SETTINGS_PATH: path.join(dir, '.gemini', 'settings.json'),
+    ROTBOT_ANTIGRAVITY_HOOKS_PATH: path.join(dir, '.gemini', 'config', 'hooks.json'),
     ROTBOT_CODEX_HOOKS_PATH: path.join(dir, '.codex', 'hooks.json'),
     ROTBOT_CURSOR_HOOKS_PATH: path.join(dir, '.cursor', 'hooks.json'),
     ROTBOT_OPENCODE_PLUGIN_PATH: path.join(
@@ -129,7 +130,7 @@ test('rotbot hook handles show/hide/shutdown formats and normalizes conversation
 
     const hideJson = await runCli(['hook', 'hide', '--format', 'json'], {
       env,
-      stdin: JSON.stringify({ session_id: 'cursor-conv-1' }),
+      stdin: JSON.stringify({ conversationId: 'cursor-conv-1' }),
     });
     assert.equal(hideJson.code, 0);
     assert.equal(hideJson.stdout, '{}\n');

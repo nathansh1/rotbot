@@ -10,7 +10,7 @@ npm link
 rotbot init
 ```
 
-`rotbot init` auto-detects installed CLI agents (`claude`, `gemini`, `codex`, `cursor`, `opencode`), merges hooks/plugins without touching existing user configs, and opens the Instagram login/sign-up flow once. Your login session is persisted in Electron partition `persist:rotbot`.
+`rotbot init` auto-detects installed CLI agents (`claude`, `gemini`, `antigravity`, `codex`, `cursor`, `opencode`), merges hooks/plugins without touching existing user configs, and opens the Instagram login/sign-up flow once. Your login session is persisted in Electron partition `persist:rotbot`.
 
 ## CLI Commands
 
@@ -48,10 +48,12 @@ Shortcuts are registered only while the Reels overlay is visible and unregistere
 | --- | --- | --- |
 | Claude Code | `claude` | `~/.claude/settings.json` |
 | Gemini CLI | `gemini` | `~/.gemini/settings.json` |
+| Antigravity | `antigravity` (`agy`) | `~/.gemini/config/hooks.json` |
 | OpenAI Codex CLI | `codex` | `~/.codex/hooks.json` (`$CODEX_HOME/hooks.json`) |
 | Cursor | `cursor` | `~/.cursor/hooks.json` |
 | OpenCode | `opencode` | `~/.config/opencode/plugins/rotbot.js` |
 
 > **Notes:**
+> - **Antigravity** hooks into `SessionStart`, `PreInvocation`, and `Stop` (no separate `PermissionRequest`/`SessionEnd` hook; `rotbot`'s 30-minute idle auto-shutdown handles daemon cleanup).
 > - **Codex CLI** prompts to trust newly added hooks on first run and does not emit `SessionEnd`; `rotbot`'s 30-minute idle auto-shutdown cleans up the background daemon automatically.
 > - **Cursor** loads `~/.cursor/hooks.json` in Cursor IDE; headless `cursor-agent` sessions may require project-local `.cursor/hooks.json` in some builds.

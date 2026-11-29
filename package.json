@@ -1,7 +1,7 @@
 {
   "name": "rotbot",
   "version": "0.1.0",
-  "description": "Floating 9:16 Instagram Reels mini-screen synced to CLI coding agents (Claude Code, Gemini CLI, Codex CLI, Cursor, OpenCode)",
+  "description": "Floating 9:16 Instagram Reels mini-screen synced to CLI coding agents (Claude Code, Gemini CLI, Antigravity, Codex CLI, Cursor, OpenCode)",
   "main": "app/main.js",
   "bin": {
     "rotbot": "./bin/cli.js"
@@ -31,6 +31,7 @@
   "keywords": [
     "claude-code",
     "gemini-cli",
+    "antigravity",
     "codex",
     "cursor",
     "opencode",

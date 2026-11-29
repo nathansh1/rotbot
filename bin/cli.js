@@ -44,7 +44,10 @@ function readSessionIdFromStdin(timeoutMs = 150) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
           const candidate =
-            parsed.session_id || parsed.conversation_id || parsed.sessionId;
+            parsed.session_id ||
+            parsed.conversation_id ||
+            parsed.conversationId ||
+            parsed.sessionId;
           if (typeof candidate === 'string' && candidate.trim()) {
             resolve(candidate.trim());
             return;
