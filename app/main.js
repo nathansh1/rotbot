@@ -23,6 +23,7 @@ const {
   buildInstallGuardScript,
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
+  TRIGGER_PAUSE_TOGGLE_JS,
   TRIGGER_LIKE_JS,
   TRIGGER_SAVE_JS,
   buildSetCommentsOpenScript,
@@ -47,10 +48,16 @@ let isCommentsOpen = false;
 let shortcutsRegistered = false;
 let isQuitting = false;
 
+const SHORTCUT_PAUSE = 'Control+Alt+P';
 const SHORTCUT_LIKE = 'Control+Alt+L';
 const SHORTCUT_SAVE = 'Control+Alt+S';
 const SHORTCUT_COMMENTS = 'Control+Alt+C';
-const ACTIVE_SHORTCUTS = [SHORTCUT_LIKE, SHORTCUT_SAVE, SHORTCUT_COMMENTS];
+const ACTIVE_SHORTCUTS = [
+  SHORTCUT_PAUSE,
+  SHORTCUT_LIKE,
+  SHORTCUT_SAVE,
+  SHORTCUT_COMMENTS,
+];
 
 function getBottomRightPosition(width = WINDOW_WIDTH, height = WINDOW_HEIGHT) {
   const { workArea } = screen.getPrimaryDisplay();
@@ -176,6 +183,14 @@ async function closeCommentsIfOpen() {
 function registerActiveShortcuts() {
   if (shortcutsRegistered || !isWindowVisible) {
     return;
+  }
+
+  try {
+    globalShortcut.register(SHORTCUT_PAUSE, () => {
+      triggerActiveReelAction(TRIGGER_PAUSE_TOGGLE_JS);
+    });
+  } catch {
+    // Ignore if accelerator is unavailable.
   }
 
   try {

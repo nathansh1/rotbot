@@ -348,6 +348,16 @@ function buildInstallGuardScript(initialAllowed) {
         return;
       }
 
+      // Clear manual pause automatically when scrolling to a different Reel.
+      if (
+        window.__rotbotUserPaused &&
+        window.__rotbotPausedVideo &&
+        active !== window.__rotbotPausedVideo
+      ) {
+        window.__rotbotUserPaused = false;
+        window.__rotbotPausedVideo = null;
+      }
+
       for (const video of videos) {
         if (video !== active) {
           try {
@@ -355,6 +365,15 @@ function buildInstallGuardScript(initialAllowed) {
             video.muted = true;
           } catch {}
         }
+      }
+
+      if (window.__rotbotUserPaused && active === window.__rotbotPausedVideo) {
+        if (!active.paused) {
+          try {
+            active.pause();
+          } catch {}
+        }
+        return;
       }
 
       if (active.muted) {
@@ -451,6 +470,46 @@ function buildInstallGuardScript(initialAllowed) {
     }
 
     window.__rotbotShowToast = showToast;
+
+    window.__rotbotTogglePause = () => {
+      if (!window.__rotbotAllowed) {
+        return null;
+      }
+      const active = getActiveVideo();
+      if (!active) {
+        return null;
+      }
+
+      const isCurrentlyPaused = Boolean(
+        (window.__rotbotUserPaused && window.__rotbotPausedVideo === active) ||
+          active.paused
+      );
+
+      if (isCurrentlyPaused) {
+        window.__rotbotUserPaused = false;
+        window.__rotbotPausedVideo = null;
+        if (active.muted) {
+          syncInstagramMuteButton();
+        }
+        unmuteVideo(active);
+        try {
+          const playPromise = active.play();
+          if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch(() => {});
+          }
+        } catch {}
+        showToast('Playing');
+        return 'playing';
+      }
+
+      window.__rotbotUserPaused = true;
+      window.__rotbotPausedVideo = active;
+      try {
+        active.pause();
+      } catch {}
+      showToast('Paused');
+      return 'paused';
+    };
 
     window.__rotbotTriggerLike = () => {
       const found = findActionButtonOnActiveReel([
@@ -838,7 +897,10 @@ function buildInstallGuardScript(initialAllowed) {
         if (!target || target.tagName !== 'VIDEO') {
           return;
         }
-        if (!window.__rotbotAllowed) {
+        if (
+          !window.__rotbotAllowed ||
+          (window.__rotbotUserPaused && target === window.__rotbotPausedVideo)
+        ) {
           try {
             target.pause();
           } catch {}
@@ -855,6 +917,31 @@ function buildInstallGuardScript(initialAllowed) {
       for (const eventName of ['play', 'playing', 'canplay', 'loadeddata', 'volumechange']) {
         document.addEventListener(eventName, handleMediaEvent, true);
       }
+
+      document.addEventListener(
+        'click',
+        (event) => {
+          if (!window.__rotbotAllowed) {
+            return;
+          }
+          const target = event.target;
+          if (!target || target.tagName !== 'VIDEO') {
+            return;
+          }
+          if (
+            target.closest('#rotbot-topbar') ||
+            target.closest('[data-rotbot-comments="1"]')
+          ) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          if (typeof window.__rotbotTogglePause === 'function') {
+            window.__rotbotTogglePause();
+          }
+        },
+        true
+      );
 
       let scheduled = false;
       const scheduleSync = () => {
@@ -900,6 +987,8 @@ function buildInstallGuardScript(initialAllowed) {
 
 const PLAY_ACTIVE_VIDEO_JS = `(() => {
   window.__rotbotAllowed = true;
+  window.__rotbotUserPaused = false;
+  window.__rotbotPausedVideo = null;
   if (typeof window.__rotbotEnforcePlayback === 'function') {
     window.__rotbotEnforcePlayback();
     return true;
@@ -948,12 +1037,21 @@ const PLAY_ACTIVE_VIDEO_JS = `(() => {
 
 const PAUSE_ALL_VIDEOS_JS = `(() => {
   window.__rotbotAllowed = false;
+  window.__rotbotUserPaused = false;
+  window.__rotbotPausedVideo = null;
   document.querySelectorAll('video').forEach((video) => {
     try {
       video.pause();
     } catch {}
   });
   return true;
+})();`;
+
+const TRIGGER_PAUSE_TOGGLE_JS = `(() => {
+  if (typeof window.__rotbotTogglePause === 'function') {
+    return window.__rotbotTogglePause();
+  }
+  return null;
 })();`;
 
 const TRIGGER_LIKE_JS = `(() => {
@@ -985,6 +1083,7 @@ module.exports = {
   buildInstallGuardScript,
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
+  TRIGGER_PAUSE_TOGGLE_JS,
   TRIGGER_LIKE_JS,
   TRIGGER_SAVE_JS,
   buildSetCommentsOpenScript,
