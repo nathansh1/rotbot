@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 'use strict';
 
-const { installHooks, uninstallHooks } = require('../lib/hooks');
+const {
+  AGENT_IDS,
+  resolveTargetAgents,
+  installAgents,
+  uninstallAgents,
+  getConfiguredAgents,
+  getUnconfiguredDetectedAgents,
+} = require('../lib/agents');
 const { ensureRunning, stopDaemon } = require('../lib/daemon');
 const { checkHealth, postJson } = require('../lib/client');
 const { readState, setEnabled } = require('../lib/state');
@@ -34,9 +41,13 @@ function readSessionIdFromStdin(timeoutMs = 150) {
 
       try {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed.session_id === 'string' && parsed.session_id.trim()) {
-          resolve(parsed.session_id.trim());
-          return;
+        if (parsed && typeof parsed === 'object') {
+          const candidate =
+            parsed.session_id || parsed.conversation_id || parsed.sessionId;
+          if (typeof candidate === 'string' && candidate.trim()) {
+            resolve(candidate.trim());
+            return;
+          }
         }
       } catch {
         // Ignore non-JSON stdin.
@@ -60,33 +71,109 @@ function readSessionIdFromStdin(timeoutMs = 150) {
   });
 }
 
+function parseAgentFlags(args, { allowPositionalAgents = false } = {}) {
+  const agents = [];
+  let all = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--all') {
+      all = true;
+      continue;
+    }
+    if (arg === '--agent' || arg === '-a') {
+      const value = args[i + 1];
+      if (!value || value.startsWith('-')) {
+        throw new Error(`Missing value after ${arg}. Supported agents: ${AGENT_IDS.join(', ')}.`);
+      }
+      i += 1;
+      for (const part of value.split(',')) {
+        if (part.trim()) {
+          agents.push(part.trim());
+        }
+      }
+      continue;
+    }
+    if (arg.startsWith('--agent=')) {
+      const value = arg.slice('--agent='.length);
+      for (const part of value.split(',')) {
+        if (part.trim()) {
+          agents.push(part.trim());
+        }
+      }
+      continue;
+    }
+    if (allowPositionalAgents && !arg.startsWith('-')) {
+      for (const part of arg.split(',')) {
+        if (part.trim()) {
+          agents.push(part.trim());
+        }
+      }
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  return { agents, all };
+}
+
+function parseHookFlags(args) {
+  let format = 'silent';
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--format') {
+      format = args[i + 1] || 'silent';
+      i += 1;
+    } else if (arg.startsWith('--format=')) {
+      format = arg.slice('--format='.length) || 'silent';
+    }
+  }
+
+  return { format };
+}
+
+function printInstallResults(results) {
+  for (const res of results) {
+    if (res.added > 0) {
+      const noun = res.id === 'opencode' ? 'plugin' : 'hook(s)';
+      console.log(`Added ${res.added} rotbot ${noun} for ${res.label} (${res.configPath}).`);
+    } else {
+      console.log(`rotbot is already configured for ${res.label} (${res.configPath}).`);
+    }
+  }
+}
+
 function printHelp() {
   process.stdout.write(
     [
-      'rotbot - Floating 9:16 Instagram Reels player synced to Claude Code hooks',
+      'rotbot - Floating 9:16 Instagram Reels player synced to CLI coding agents',
       '',
       'Usage:',
-      '  rotbot init             Install Claude Code hooks and open Reels window to log in',
-      '  rotbot start            Launch the floating Reels window (after initial setup)',
-      '  rotbot on               Enable Reels popup while Claude is thinking',
-      '  rotbot off              Disable Reels popup (and immediately pause/hide if active)',
-      '  rotbot status           Show whether rotmode is ON/OFF and if the daemon is running',
-      '  rotbot ensure-running   Silently start the background Reels daemon (used by SessionStart hook)',
-      '  rotbot stop             Shut down the background Reels daemon',
-      '  rotbot uninstall        Remove rotbot hooks from ~/.claude/settings.json and stop daemon',
-      '  rotbot help             Show this help message',
+      '  rotbot init [--agent <name>] [--all]       Install hooks for detected (or selected) agents and open Instagram login',
+      '  rotbot sync [--agent <name>] [--all]       Connect newly installed CLI agents without opening the login window',
+      '  rotbot add <agent...>                      Install rotbot hooks/plugin for specific agent(s)',
+      '  rotbot start                               Launch the floating Reels window (after initial setup)',
+      '  rotbot on                                  Enable Reels popup while an agent is thinking',
+      '  rotbot off                                 Disable Reels popup (and immediately pause/hide if active)',
+      '  rotbot status                              Show rotmode ON/OFF, daemon status, and configured/detected agents',
+      '  rotbot ensure-running                      Silently start the background Reels daemon (SessionStart hook)',
+      '  rotbot hook <start|show|hide|shutdown>     Internal hook bridge (--format silent|json|cursor)',
+      '  rotbot stop                                Shut down the background Reels daemon',
+      '  rotbot uninstall [--agent <name>] [--all]  Remove rotbot hooks/plugins and stop daemon',
+      '  rotbot help                                Show this help message',
+      '',
+      `Supported agents: ${AGENT_IDS.join(', ')}`,
       '',
     ].join('\n')
   );
 }
 
-async function cmdInit() {
-  const { settingsPath, added } = installHooks();
-  if (added > 0) {
-    console.log(`Added ${added} rotbot hook(s) to ${settingsPath}.`);
-  } else {
-    console.log(`rotbot hooks are already configured in ${settingsPath}.`);
-  }
+async function cmdInit(args) {
+  const { agents, all } = parseAgentFlags(args);
+  const targets = resolveTargetAgents({ agents, all, fallback: ['claude'] });
+  const results = installAgents(targets);
+  printInstallResults(results);
 
   console.log('Opening rotbot window so you can log into Instagram once...');
   const { running } = await ensureRunning({ show: true, login: true });
@@ -99,6 +186,27 @@ async function cmdInit() {
   }
 }
 
+async function cmdSync(args, { requireTarget = false } = {}) {
+  const { agents, all } = parseAgentFlags(args, { allowPositionalAgents: true });
+
+  if (requireTarget && !all && agents.length === 0) {
+    throw new Error(
+      `Specify at least one agent (${AGENT_IDS.join(', ')}) or run \`rotbot sync\` to auto-detect.`
+    );
+  }
+
+  const targets = resolveTargetAgents({ agents, all, fallback: [] });
+  if (targets.length === 0) {
+    console.log(
+      `No supported CLI agents detected. Specify one explicitly with \`rotbot add <agent>\` (${AGENT_IDS.join(', ')}).`
+    );
+    return;
+  }
+
+  const results = installAgents(targets);
+  printInstallResults(results);
+}
+
 async function cmdStart() {
   const { running } = await ensureRunning({ show: true, login: false });
   if (running) {
@@ -109,7 +217,7 @@ async function cmdStart() {
 }
 
 async function cmdEnsureRunning() {
-  // MUST produce zero stdout/stderr and always exit 0 so Claude Code context stays clean.
+  // MUST produce zero stdout/stderr and always exit 0 so agent context stays clean.
   process.stdout.write = () => true;
   process.stderr.write = () => true;
   try {
@@ -118,6 +226,52 @@ async function cmdEnsureRunning() {
   } catch {
     // Intentionally swallow all errors.
   }
+  process.exit(0);
+}
+
+async function cmdHook(args) {
+  const event = args[0];
+  const { format } = parseHookFlags(args.slice(1));
+
+  const rawStdoutWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = () => true;
+  process.stderr.write = () => true;
+
+  try {
+    const sessionId = await readSessionIdFromStdin();
+    const payload = sessionId ? { session_id: sessionId } : {};
+
+    switch (event) {
+      case 'start':
+        await ensureRunning({ sessionId, show: false });
+        break;
+      case 'show': {
+        const running = await checkHealth();
+        if (!running) {
+          await ensureRunning({ sessionId, show: false });
+        }
+        await postJson('/show', payload);
+        break;
+      }
+      case 'hide':
+        await postJson('/hide', payload);
+        break;
+      case 'shutdown':
+        await postJson('/shutdown', payload);
+        break;
+      default:
+        break;
+    }
+  } catch {
+    // Never fail a CLI agent hook.
+  }
+
+  if (format === 'json') {
+    rawStdoutWrite('{}\n');
+  } else if (format === 'cursor') {
+    rawStdoutWrite('{"continue":true}\n');
+  }
+
   process.exit(0);
 }
 
@@ -141,6 +295,18 @@ async function cmdStatus() {
   console.log(
     `rotbot: ${enabled ? 'ON' : 'OFF'} (daemon ${running ? 'running' : 'stopped'})`
   );
+
+  const configured = getConfiguredAgents();
+  if (configured.length > 0) {
+    console.log(`agents: ${configured.join(', ')}`);
+  }
+
+  const available = getUnconfiguredDetectedAgents();
+  if (available.length > 0) {
+    console.log(
+      `available: ${available.join(', ')} (run 'rotbot sync' to connect)`
+    );
+  }
 }
 
 async function cmdStop() {
@@ -152,28 +318,51 @@ async function cmdStop() {
   }
 }
 
-async function cmdUninstall() {
-  const { settingsPath, removed, existed } = uninstallHooks();
-  if (!existed) {
-    console.log(`No Claude settings file found at ${settingsPath}.`);
-  } else if (removed > 0) {
-    console.log(`Removed ${removed} rotbot hook(s) from ${settingsPath}.`);
-  } else {
-    console.log(`No rotbot hooks found in ${settingsPath}.`);
+async function cmdUninstall(args) {
+  const { agents, all } = parseAgentFlags(args);
+  const targetedSubset = !all && agents.length > 0;
+  const targets = targetedSubset
+    ? resolveTargetAgents({ agents, all: false })
+    : [...AGENT_IDS];
+
+  const results = uninstallAgents(targets);
+  let totalRemoved = 0;
+
+  for (const res of results) {
+    if (res.removed > 0) {
+      totalRemoved += res.removed;
+      const noun = res.id === 'opencode' ? 'plugin' : 'hook(s)';
+      console.log(`Removed ${res.removed} rotbot ${noun} for ${res.label} (${res.configPath}).`);
+    } else if (targetedSubset) {
+      console.log(`No rotbot entries found for ${res.label} (${res.configPath}).`);
+    }
   }
 
-  const { wasRunning } = await stopDaemon();
-  if (wasRunning) {
-    console.log('Stopped rotbot background daemon.');
+  if (!targetedSubset && totalRemoved === 0) {
+    console.log('No rotbot hooks or plugins found.');
+  }
+
+  if (!targetedSubset || getConfiguredAgents().length === 0) {
+    const { wasRunning } = await stopDaemon();
+    if (wasRunning) {
+      console.log('Stopped rotbot background daemon.');
+    }
   }
 }
 
 async function main() {
   const command = process.argv[2];
+  const restArgs = process.argv.slice(3);
 
   switch (command) {
     case 'init':
-      await cmdInit();
+      await cmdInit(restArgs);
+      break;
+    case 'sync':
+      await cmdSync(restArgs, { requireTarget: false });
+      break;
+    case 'add':
+      await cmdSync(restArgs, { requireTarget: true });
       break;
     case 'start':
       await cmdStart();
@@ -190,11 +379,14 @@ async function main() {
     case 'ensure-running':
       await cmdEnsureRunning();
       break;
+    case 'hook':
+      await cmdHook(restArgs);
+      break;
     case 'stop':
       await cmdStop();
       break;
     case 'uninstall':
-      await cmdUninstall();
+      await cmdUninstall(restArgs);
       break;
     case 'help':
     case '--help':
@@ -210,7 +402,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  if (process.argv[2] === 'ensure-running') {
+  if (process.argv[2] === 'ensure-running' || process.argv[2] === 'hook') {
     process.exit(0);
   }
   console.error(`Error: ${err.message}`);
