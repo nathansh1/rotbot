@@ -222,16 +222,21 @@ const COMMENTS_MODE_CSS = `
     border-left: 1px solid rgba(255, 255, 255, 0.12) !important;
     background: #121212 !important;
     z-index: 2147483640 !important;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
+    overflow: hidden !important;
     box-sizing: border-box !important;
   }
 
-  html.rotbot-comments-open [data-rotbot-comments="1"] > div {
+  html.rotbot-comments-open [data-rotbot-comments="1"] > div,
+  html.rotbot-comments-open [data-rotbot-comments="1"] > div > div,
+  html.rotbot-comments-open [data-rotbot-comments="1"] > div > div > div {
     width: 300px !important;
     max-width: 300px !important;
     height: 100vh !important;
+    min-height: 100vh !important;
     max-height: 100vh !important;
+    flex: 1 1 auto !important;
+    --x-maxHeight: 100vh !important;
+    --x-width: 300px !important;
     border-radius: 0 !important;
     box-sizing: border-box !important;
   }
