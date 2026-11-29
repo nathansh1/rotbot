@@ -19,6 +19,7 @@ const { createControlServer } = require('./server');
 const { readState, setEnabled } = require('../lib/state');
 const {
   INJECTED_CSS,
+  COMMENTS_MODE_CSS,
   buildInstallGuardScript,
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
@@ -259,6 +260,7 @@ async function injectPageEnhancements(win) {
   }
   try {
     await win.webContents.insertCSS(INJECTED_CSS);
+    await win.webContents.insertCSS(COMMENTS_MODE_CSS);
     await win.webContents.executeJavaScript(
       buildInstallGuardScript(isWindowVisible),
       true
@@ -449,6 +451,10 @@ app.on('will-quit', () => {
 
 ipcMain.on('rotbot:hide', () => {
   hideWindow();
+});
+
+ipcMain.on('rotbot:close-comments', () => {
+  closeCommentsIfOpen();
 });
 
 app.whenReady().then(async () => {

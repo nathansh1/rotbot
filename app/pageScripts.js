@@ -139,6 +139,79 @@ const INJECTED_CSS = `
   }
 `;
 
+const COMMENTS_MODE_CSS = `
+  html.rotbot-comments-open,
+  html.rotbot-comments-open body {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    background-color: #000 !important;
+    overflow: hidden !important;
+  }
+
+  /* Hide everything except the active Reel video chain, the Comments panel, and #rotbot-topbar */
+  html.rotbot-comments-open body :not(#rotbot-topbar):not(#rotbot-topbar *):not(video):not(source):not(:has(video)):not([data-rotbot-comments="1"]):not([data-rotbot-comments="1"] *):not(:has([data-rotbot-comments="1"])):not(script):not(style):not(link) {
+    display: none !important;
+  }
+
+  html.rotbot-comments-open [data-rotbot-shell="1"] {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    min-height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    background: #000 !important;
+  }
+
+  html.rotbot-comments-open [data-rotbot-card="1"] {
+    color: transparent !important;
+    font-size: 0 !important;
+    width: 320px !important;
+    min-width: 320px !important;
+    max-width: 320px !important;
+    height: 100vh !important;
+    min-height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    background: #000 !important;
+  }
+
+  html.rotbot-comments-open video {
+    display: block !important;
+    width: 320px !important;
+    min-width: 320px !important;
+    max-width: 320px !important;
+    height: 100vh !important;
+    min-height: 100vh !important;
+    max-height: 100vh !important;
+    object-fit: cover !important;
+    object-position: center !important;
+    border-radius: 0 !important;
+    background: #000 !important;
+  }
+
+  html.rotbot-comments-open [data-rotbot-comments="1"] {
+    position: fixed !important;
+    top: 0 !important;
+    left: 320px !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 300px !important;
+    max-width: 300px !important;
+    height: 100vh !important;
+    max-height: 100vh !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.12) !important;
+    z-index: 2147483640 !important;
+    overflow-y: auto !important;
+    box-sizing: border-box !important;
+  }
+`;
+
 function buildInstallGuardScript(initialAllowed) {
   return `(() => {
     window.__rotbotAllowed = ${Boolean(initialAllowed)};
@@ -390,9 +463,73 @@ function buildInstallGuardScript(initialAllowed) {
       return nextToast;
     };
 
+    function findCommentsPanel() {
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(
+        (el) => !el.querySelector('video')
+      );
+
+      for (const dialog of dialogs) {
+        if (
+          dialog.querySelector(
+            'input[placeholder*="comment" i], textarea[placeholder*="comment" i], [aria-label*="Add a comment" i], [contenteditable="true"]'
+          ) ||
+          /\bComments\b/i.test(dialog.textContent || '')
+        ) {
+          return dialog;
+        }
+      }
+
+      if (dialogs.length > 0) {
+        return dialogs[dialogs.length - 1];
+      }
+
+      const composer = document.querySelector(
+        'input[placeholder*="comment" i], textarea[placeholder*="comment" i], [aria-label*="Add a comment" i], [contenteditable="true"][aria-label*="comment" i]'
+      );
+
+      let anchor = composer;
+      if (!anchor) {
+        const headings = document.querySelectorAll('span, h1, h2, h3, h4, div');
+        for (const node of headings) {
+          if (
+            node.childElementCount === 0 &&
+            (node.textContent || '').trim() === 'Comments' &&
+            !node.closest('[data-rotbot-card="1"]')
+          ) {
+            anchor = node;
+            break;
+          }
+        }
+      }
+
+      if (!anchor) {
+        return null;
+      }
+
+      let panel = anchor;
+      let parent = panel.parentElement;
+      while (
+        parent &&
+        parent !== document.body &&
+        parent !== document.documentElement &&
+        parent.tagName !== 'MAIN' &&
+        !parent.querySelector('video')
+      ) {
+        panel = parent;
+        parent = panel.parentElement;
+      }
+
+      return panel;
+    }
+
+    function clearCommentsMarkers() {
+      document.querySelectorAll('[data-rotbot-comments="1"]').forEach((el) => {
+        delete el.dataset.rotbotComments;
+      });
+    }
+
     window.__rotbotSetCommentsOpen = (open) => {
       window.__rotbotCommentsOpen = Boolean(open);
-      markVideoLayoutAncestors();
 
       if (window.__rotbotCommentsOpen) {
         const found = findActionButtonOnActiveReel([
@@ -405,13 +542,21 @@ function buildInstallGuardScript(initialAllowed) {
             found.clickable.click();
           } catch {}
         }
+        markVideoLayoutAncestors();
         showToast('Comments');
         return true;
       }
 
-      const closeMatch = document.querySelector(
-        '[role="dialog"] svg[aria-label="Close" i], [role="dialog"] button[aria-label="Close" i], [role="dialog"] [role="button"][aria-label="Close" i]'
-      );
+      const markedPanel = document.querySelector('[data-rotbot-comments="1"]');
+      const closeMatch =
+        (markedPanel &&
+          markedPanel.querySelector(
+            'svg[aria-label="Close" i], button[aria-label="Close" i], [role="button"][aria-label="Close" i]'
+          )) ||
+        document.querySelector(
+          '[role="dialog"] svg[aria-label="Close" i], [role="dialog"] button[aria-label="Close" i], [role="dialog"] [role="button"][aria-label="Close" i]'
+        );
+
       if (closeMatch) {
         const closeBtn = closeMatch.closest('button, [role="button"]') || closeMatch;
         if (closeBtn && typeof closeBtn.click === 'function') {
@@ -432,6 +577,7 @@ function buildInstallGuardScript(initialAllowed) {
         }
       }
 
+      clearCommentsMarkers();
       markVideoLayoutAncestors();
       return false;
     };
@@ -439,7 +585,36 @@ function buildInstallGuardScript(initialAllowed) {
     function markVideoLayoutAncestors() {
       const videos = Array.from(document.querySelectorAll('video'));
       const isReels = window.location.pathname.startsWith('/reels');
-      const commentsOpen = Boolean(window.__rotbotCommentsOpen);
+      const commentsOpen = Boolean(window.__rotbotCommentsOpen) && isReels;
+
+      if (commentsOpen) {
+        const panel = findCommentsPanel();
+        clearCommentsMarkers();
+        if (panel) {
+          panel.dataset.rotbotComments = '1';
+          if (!panel.dataset.rotbotCloseBound) {
+            panel.dataset.rotbotCloseBound = '1';
+            panel.addEventListener('click', (event) => {
+              const target = event.target;
+              if (!target || typeof target.closest !== 'function') {
+                return;
+              }
+              const closeTrigger = target.closest(
+                'button[aria-label="Close" i], [role="button"][aria-label="Close" i]'
+              );
+              const closeIcon = target.closest('svg[aria-label="Close" i]');
+              if ((closeTrigger || closeIcon) && window.__rotbotCommentsOpen) {
+                if (window.rotbot && typeof window.rotbot.closeComments === 'function') {
+                  window.rotbot.closeComments();
+                }
+              }
+            });
+          }
+        }
+      } else {
+        clearCommentsMarkers();
+      }
+
       document.documentElement.classList.toggle(
         'rotbot-reels-view',
         isReels && !commentsOpen
@@ -448,8 +623,12 @@ function buildInstallGuardScript(initialAllowed) {
         'rotbot-reels-pure',
         isReels && !commentsOpen && videos.length > 0
       );
+      document.documentElement.classList.toggle(
+        'rotbot-comments-open',
+        commentsOpen
+      );
 
-      if (!isReels || commentsOpen || videos.length === 0) {
+      if (!isReels || videos.length === 0) {
         return;
       }
 
@@ -658,6 +837,7 @@ function buildSetCommentsOpenScript(open) {
 
 module.exports = {
   INJECTED_CSS,
+  COMMENTS_MODE_CSS,
   buildInstallGuardScript,
   PLAY_ACTIVE_VIDEO_JS,
   PAUSE_ALL_VIDEOS_JS,
