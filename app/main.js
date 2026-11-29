@@ -117,7 +117,7 @@ async function syncAuthRouteAndSize(win) {
     return;
   }
 
-  if (pathname === '/' || pathname === '') {
+  if (!pathname.startsWith('/reels') && !isAuthPathname(pathname)) {
     applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
     win.loadURL(REELS_URL, { userAgent: mainUserAgent });
     return;
@@ -242,6 +242,7 @@ async function createWindow() {
     await injectPageEnhancements(win);
   };
 
+  win.webContents.on('did-navigate', handleNavigation);
   win.webContents.on('did-finish-load', handleNavigation);
   win.webContents.on('did-navigate-in-page', handleNavigation);
 

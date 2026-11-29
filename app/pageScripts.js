@@ -3,6 +3,10 @@
 const INJECTED_CSS = `
   html.rotbot-reels-view,
   html.rotbot-reels-view body {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100vw !important;
+    min-height: 100vh !important;
     background-color: #000 !important;
     overflow-x: hidden !important;
   }
@@ -62,19 +66,66 @@ const INJECTED_CSS = `
     background: rgba(0, 0, 0, 0.8);
   }
 
-  /* Hide extra desktop Instagram chrome when viewing Reels */
+  /* Hide standard nav/header/footer immediately while Reels loads */
   html.rotbot-reels-view nav,
   html.rotbot-reels-view header,
   html.rotbot-reels-view footer,
-  html.rotbot-reels-view div[role="tablist"] {
+  html.rotbot-reels-view [role="navigation"],
+  html.rotbot-reels-view [role="banner"],
+  html.rotbot-reels-view [role="tablist"],
+  html.rotbot-reels-view [role="complementary"] {
     display: none !important;
   }
 
-  html.rotbot-reels-view main {
+  /* Once at least one <video> exists on /reels/, hide EVERYTHING except the video chain & #rotbot-topbar */
+  html.rotbot-reels-pure body :not(#rotbot-topbar):not(#rotbot-topbar *):not(video):not(source):not(:has(video)):not(script):not(style):not(link) {
+    display: none !important;
+  }
+
+  html.rotbot-reels-pure body :has(video) {
+    color: transparent !important;
+    font-size: 0 !important;
+    background: #000 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
     margin: 0 !important;
     padding: 0 !important;
+  }
+
+  html.rotbot-reels-pure [data-rotbot-shell="1"] {
     width: 100vw !important;
     max-width: 100vw !important;
+    min-height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    background: #000 !important;
+  }
+
+  html.rotbot-reels-pure [data-rotbot-card="1"] {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    min-height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    background: #000 !important;
+  }
+
+  html.rotbot-reels-pure video {
+    display: block !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    min-width: 100vw !important;
+    min-height: 100vh !important;
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+    object-fit: cover !important;
+    object-position: center !important;
+    border-radius: 0 !important;
+    background: #000 !important;
   }
 
   html.rotbot-reels-view ::-webkit-scrollbar {
@@ -86,9 +137,54 @@ function buildInstallGuardScript(initialAllowed) {
   return `(() => {
     window.__rotbotAllowed = ${Boolean(initialAllowed)};
 
-    function syncReelsClass() {
+    function markVideoLayoutAncestors() {
+      const videos = Array.from(document.querySelectorAll('video'));
       const isReels = window.location.pathname.startsWith('/reels');
       document.documentElement.classList.toggle('rotbot-reels-view', isReels);
+      document.documentElement.classList.toggle(
+        'rotbot-reels-pure',
+        isReels && videos.length > 0
+      );
+
+      if (!isReels || videos.length === 0) {
+        return;
+      }
+
+      for (const video of videos) {
+        let el = video.parentElement;
+        let inShell = false;
+
+        while (el && el !== document.body && el !== document.documentElement) {
+          if (!inShell) {
+            const overflowY = window.getComputedStyle(el).overflowY;
+            const isScrollable = overflowY === 'auto' || overflowY === 'scroll';
+            const isMultiVideo = el.querySelectorAll('video').length > 1;
+            const isMain = el.tagName === 'MAIN';
+
+            if (isScrollable || isMultiVideo || isMain) {
+              inShell = true;
+            }
+          }
+
+          if (inShell) {
+            if (el.dataset.rotbotCard) {
+              delete el.dataset.rotbotCard;
+            }
+            if (el.dataset.rotbotShell !== '1') {
+              el.dataset.rotbotShell = '1';
+            }
+          } else {
+            if (el.dataset.rotbotShell) {
+              delete el.dataset.rotbotShell;
+            }
+            if (el.dataset.rotbotCard !== '1') {
+              el.dataset.rotbotCard = '1';
+            }
+          }
+
+          el = el.parentElement;
+        }
+      }
     }
 
     function ensureTopbar() {
@@ -119,7 +215,7 @@ function buildInstallGuardScript(initialAllowed) {
       document.body.appendChild(bar);
     }
 
-    syncReelsClass();
+    markVideoLayoutAncestors();
     ensureTopbar();
 
     if (!window.__rotbotInstalled) {
@@ -129,18 +225,35 @@ function buildInstallGuardScript(initialAllowed) {
         'play',
         (event) => {
           const target = event.target;
-          if (!window.__rotbotAllowed && target && target.tagName === 'VIDEO') {
+          if (!target || target.tagName !== 'VIDEO') {
+            return;
+          }
+          if (!window.__rotbotAllowed) {
             target.pause();
+          } else {
+            try {
+              target.muted = false;
+              target.volume = 1;
+            } catch {}
           }
         },
         true
       );
 
-      const observer = new MutationObserver(() => {
-        syncReelsClass();
-        ensureTopbar();
-      });
+      let scheduled = false;
+      const scheduleSync = () => {
+        if (scheduled) {
+          return;
+        }
+        scheduled = true;
+        window.requestAnimationFrame(() => {
+          scheduled = false;
+          markVideoLayoutAncestors();
+          ensureTopbar();
+        });
+      };
 
+      const observer = new MutationObserver(scheduleSync);
       if (document.documentElement) {
         observer.observe(document.documentElement, {
           childList: true,
@@ -148,7 +261,7 @@ function buildInstallGuardScript(initialAllowed) {
         });
       }
 
-      window.addEventListener('popstate', syncReelsClass);
+      window.addEventListener('popstate', scheduleSync);
     }
 
     if (!window.__rotbotAllowed) {
