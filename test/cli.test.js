@@ -280,6 +280,7 @@ test('rotbot on, off, and status persist state and notify running daemon', async
     assert.equal(hideCalls, 1);
     assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), {
       enabled: false,
+      muted: false,
     });
 
     const offStatus = await runCli(['status'], { env });
@@ -296,6 +297,7 @@ test('rotbot on, off, and status persist state and notify running daemon', async
     assert.equal(onRes.stdout.trim(), 'rotbot: ON');
     assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), {
       enabled: true,
+      muted: false,
     });
 
     const onStoppedStatus = await runCli(['status'], { env });
@@ -329,6 +331,64 @@ test('rotbot start focuses an already-running daemon without touching Claude set
     assert.match(res.stdout, /rotbot is running/);
     assert.equal(fs.existsSync(settingsPath), false);
     assert.deepEqual(showCalls, [{ focus: true, login: false, sessionId: null }]);
+  } finally {
+    await control.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rotbot --version and -v print package version', async () => {
+  const pkg = require('../package.json');
+  const longFlag = await runCli(['--version']);
+  assert.equal(longFlag.code, 0);
+  assert.equal(longFlag.stdout.trim(), `rotbot v${pkg.version}`);
+
+  const shortFlag = await runCli(['-v']);
+  assert.equal(shortFlag.code, 0);
+  assert.equal(shortFlag.stdout.trim(), `rotbot v${pkg.version}`);
+});
+
+test('rotbot mute, unmute, and logout interact with daemon and state file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotbot-mute-logout-test-'));
+  const statePath = path.join(dir, '.rotbot', 'state.json');
+  let logoutCalled = false;
+
+  const control = createControlServer({
+    host: '127.0.0.1',
+    port: 0,
+    onLogout: () => {
+      logoutCalled = true;
+    },
+  });
+  const address = await control.start();
+  const env = makeIsolatedEnv(dir, {
+    ROTBOT_STATE_PATH: statePath,
+    ROTBOT_PORT: String(address.port),
+  });
+
+  try {
+    const muteRes = await runCli(['mute'], { env });
+    assert.equal(muteRes.code, 0);
+    assert.equal(muteRes.stdout.trim(), 'rotbot: MUTED');
+    assert.equal(control.isMuted(), true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), {
+      enabled: true,
+      muted: true,
+    });
+
+    const mutedStatus = await runCli(['status'], { env });
+    assert.equal(mutedStatus.stdout.trim(), 'rotbot: ON (daemon running, muted)');
+
+    const unmuteRes = await runCli(['unmute'], { env });
+    assert.equal(unmuteRes.code, 0);
+    assert.equal(unmuteRes.stdout.trim(), 'rotbot: UNMUTED');
+    assert.equal(control.isMuted(), false);
+
+    const logoutRes = await runCli(['logout'], { env });
+    assert.equal(logoutRes.code, 0);
+    assert.match(logoutRes.stdout, /Cleared Instagram session/);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(logoutCalled, true);
   } finally {
     await control.close();
     fs.rmSync(dir, { recursive: true, force: true });

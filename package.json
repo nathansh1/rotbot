@@ -1,15 +1,27 @@
 {
   "name": "rotbot",
   "version": "0.1.0",
-  "description": "Floating 9:16 Instagram Reels mini-screen synced to Claude Code lifecycle hooks",
+  "description": "Floating 9:16 Instagram Reels mini-screen synced to CLI coding agents (Claude Code, Gemini CLI, Codex CLI, Cursor, OpenCode)",
   "main": "app/main.js",
   "bin": {
     "rotbot": "./bin/cli.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nathansh1/rotbot.git"
+  },
+  "homepage": "https://github.com/nathansh1/rotbot#readme",
+  "bugs": {
+    "url": "https://github.com/nathansh1/rotbot/issues"
   },
   "files": [
     "app/",
     "bin/",
     "lib/",
+    "LICENSE",
     "README.md"
   ],
   "scripts": {
@@ -18,6 +30,10 @@
   },
   "keywords": [
     "claude-code",
+    "gemini-cli",
+    "codex",
+    "cursor",
+    "opencode",
     "hooks",
     "electron",
     "instagram",
