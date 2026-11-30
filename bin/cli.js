@@ -11,8 +11,15 @@ const {
   getUnconfiguredDetectedAgents,
 } = require('../lib/agents');
 const { ensureRunning, stopDaemon, logoutDaemon } = require('../lib/daemon');
-const { checkHealth, postJson } = require('../lib/client');
+const { checkHealth, getHealth, getLiveStats, postJson } = require('../lib/client');
 const { readState, setEnabled, setMuted } = require('../lib/state');
+const {
+  readStats,
+  resetStats,
+  normalizePeriod,
+  summarizeStats,
+  formatDuration,
+} = require('../lib/stats');
 const { BASE_URL } = require('../lib/constants');
 
 function readSessionIdFromStdin(timeoutMs = 150) {
@@ -54,14 +61,21 @@ function readSessionIdFromStdin(timeoutMs = 150) {
           }
         }
       } catch {
-        // Ignore non-JSON stdin.
+        // Fallback regex extraction when large prompts truncate JSON mid-stream.
+        const match = raw.match(
+          /"(?:session_id|conversation_id|conversationId|sessionId)"\s*:\s*"([^"]+)"/
+        );
+        if (match && match[1] && match[1].trim()) {
+          resolve(match[1].trim());
+          return;
+        }
       }
       resolve(null);
     };
 
     const onData = (chunk) => {
       raw += chunk;
-      if (raw.length > 65536) {
+      if (raw.length > 524288) {
         finish();
       }
     };
@@ -163,6 +177,7 @@ function printHelp() {
       '  rotbot mute                                Mute Reel audio (persisted in ~/.rotbot/state.json)',
       '  rotbot unmute                              Unmute Reel audio (persisted in ~/.rotbot/state.json)',
       '  rotbot status                              Show rotmode ON/OFF, daemon status, and configured/detected agents',
+      '  rotbot stats [today|7d|30d|all]            Show lifetime & period watch stats (--json, --reset)',
       '  rotbot logout                              Clear saved Instagram login session (persist:rotbot)',
       '  rotbot ensure-running                      Silently start the background Reels daemon (SessionStart hook)',
       '  rotbot hook <start|show|hide|shutdown>     Internal hook bridge (--format silent|json|cursor)',
@@ -262,11 +277,21 @@ async function cmdHook(args) {
         await ensureRunning({ sessionId, show: false });
         break;
       case 'show': {
-        const running = await checkHealth();
-        if (!running) {
-          await ensureRunning({ sessionId, show: false });
+        let delivered = false;
+        if (await checkHealth()) {
+          try {
+            const res = await postJson('/show', payload);
+            delivered = Boolean(res && res.statusCode >= 200 && res.statusCode < 300);
+          } catch {
+            delivered = false;
+          }
         }
-        await postJson('/show', payload);
+        if (!delivered) {
+          const { running } = await ensureRunning({ sessionId, show: false });
+          if (running) {
+            await postJson('/show', payload);
+          }
+        }
         break;
       }
       case 'hide':
@@ -327,8 +352,15 @@ async function cmdLogout() {
 }
 
 async function cmdStatus() {
-  const { enabled, muted } = readState();
-  const running = await checkHealth();
+  const diskState = readState();
+  const health = await getHealth();
+  const running = Boolean(health && health.ok !== false);
+  const enabled =
+    running && typeof health.enabled === 'boolean'
+      ? health.enabled
+      : diskState.enabled;
+  const muted =
+    running && typeof health.muted === 'boolean' ? health.muted : diskState.muted;
   const details = [`daemon ${running ? 'running' : 'stopped'}`];
   if (muted) {
     details.push('muted');
@@ -346,6 +378,145 @@ async function cmdStatus() {
       `available: ${available.join(', ')} (run 'rotbot sync' to connect)`
     );
   }
+}
+
+function parseStatsFlags(args) {
+  let period = 'all';
+  let explicitPeriod = false;
+  let json = false;
+  let reset = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--reset') {
+      reset = true;
+      continue;
+    }
+    if (arg === '--today') {
+      period = 'today';
+      explicitPeriod = true;
+      continue;
+    }
+    if (arg === '--week' || arg === '--7d') {
+      period = '7d';
+      explicitPeriod = true;
+      continue;
+    }
+    if (arg === '--month' || arg === '--30d') {
+      period = '30d';
+      explicitPeriod = true;
+      continue;
+    }
+    if (arg === '--all' || arg === '--lifetime') {
+      period = 'all';
+      explicitPeriod = true;
+      continue;
+    }
+    if (arg === '--period' || arg === '-p') {
+      const value = args[i + 1];
+      if (!value || value.startsWith('-')) {
+        throw new Error(
+          `Missing value after ${arg}. Supported periods: today, 7d (week), 30d (month), all (lifetime).`
+        );
+      }
+      i += 1;
+      period = normalizePeriod(value);
+      explicitPeriod = true;
+      continue;
+    }
+    if (arg.startsWith('--period=')) {
+      period = normalizePeriod(arg.slice('--period='.length));
+      explicitPeriod = true;
+      continue;
+    }
+    if (!arg.startsWith('-')) {
+      period = normalizePeriod(arg);
+      explicitPeriod = true;
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  return { period, explicitPeriod, json, reset };
+}
+
+function pluralize(count, singular, plural = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function formatRatioPercent(ratio) {
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+function formatLongestCook(cook) {
+  if (!cook) {
+    return 'none yet';
+  }
+  const datePart = cook.day ? ` (${cook.day})` : '';
+  return `${formatDuration(cook.durationMs)} · ${pluralize(cook.reels, 'reel')}${datePart}`;
+}
+
+async function cmdStats(args) {
+  const { period, explicitPeriod, json, reset } = parseStatsFlags(args);
+
+  if (reset) {
+    resetStats();
+    if (json) {
+      console.log(JSON.stringify({ ok: true, reset: true }, null, 2));
+    } else {
+      console.log('Cleared rotbot stats.');
+    }
+    return;
+  }
+
+  const now = new Date();
+  const data = readStats();
+  const liveTurn = await getLiveStats();
+  const summary = summarizeStats(data, { period, now, liveTurn });
+
+  const periods = {
+    today: summarizeStats(data, { period: 'today', now, liveTurn }),
+    '7d': summarizeStats(data, { period: '7d', now, liveTurn }),
+    '30d': summarizeStats(data, { period: '30d', now, liveTurn }),
+    all: summarizeStats(data, { period: 'all', now, liveTurn }),
+  };
+
+  if (json) {
+    console.log(JSON.stringify({ ...summary, periods }, null, 2));
+    return;
+  }
+
+  const lines = [
+    `rotbot stats (${summary.label})`,
+    `  Reels watched:   ${summary.reelsWatched}`,
+    `  Total rot time:  ${formatDuration(summary.rotTimeMs)}`,
+    `  Sessions:        ${summary.sessions} (${summary.reelsPerSession.toFixed(1)} reels/session · ${pluralize(summary.turns, 'turn')} · avg cook ${formatDuration(summary.avgCookMs)})`,
+    `  Longest cook:    ${formatLongestCook(summary.longestCook)}`,
+    `  Daily streak:    ${pluralize(summary.currentStreak, 'day')} (best: ${pluralize(summary.longestStreak, 'day')})`,
+    `  Likes / Saves:   ${pluralize(summary.likes, 'like')} (${formatRatioPercent(summary.likeRatio)} ratio) · ${pluralize(summary.saves, 'save')}`,
+  ];
+
+  if (!explicitPeriod) {
+    const rows = [
+      ['Today', periods.today],
+      ['Last 7d', periods['7d']],
+      ['Last 30d', periods['30d']],
+      ['Lifetime', periods.all],
+    ];
+    lines.push('');
+    lines.push('Periods:');
+    for (const [label, s] of rows) {
+      lines.push(
+        `  ${label.padEnd(9)} ${pluralize(s.reelsWatched, 'reel').padEnd(10)} · ${formatDuration(s.rotTimeMs).padEnd(10)} · ${pluralize(s.sessions, 'session').padEnd(11)} · ${pluralize(s.likes, 'like')} · ${pluralize(s.saves, 'save')}`
+      );
+    }
+  }
+
+  console.log(lines.join('\n'));
 }
 
 async function cmdStop() {
@@ -423,6 +594,9 @@ async function main() {
       break;
     case 'status':
       await cmdStatus();
+      break;
+    case 'stats':
+      await cmdStats(restArgs);
       break;
     case 'version':
     case '--version':

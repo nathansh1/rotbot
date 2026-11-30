@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('rotbot', {
   hide: () => ipcRenderer.send('rotbot:hide'),
   closeComments: () => ipcRenderer.send('rotbot:close-comments'),
+  reportStatEvent: (payload) => ipcRenderer.send('rotbot:stats-event', payload),
 });
 
 const EARLY_BOOT_CSS = `

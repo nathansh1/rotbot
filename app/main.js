@@ -17,28 +17,18 @@ const {
   PARTITION,
   WINDOW_WIDTH,
   WINDOW_HEIGHT,
-  COMMENTS_WINDOW_WIDTH,
   LOGIN_WINDOW_WIDTH,
   LOGIN_WINDOW_HEIGHT,
-  WINDOW_MARGIN,
   IDLE_TIMEOUT_MS,
 } = require('../lib/constants');
 const { createControlServer } = require('./server');
+const { createWindowController } = require('./windowController');
 const { readState, setEnabled, setMuted } = require('../lib/state');
 const {
-  INJECTED_CSS,
-  COMMENTS_MODE_CSS,
-  buildInstallGuardScript,
-  PLAY_ACTIVE_VIDEO_JS,
-  PAUSE_ALL_VIDEOS_JS,
-  TRIGGER_PAUSE_TOGGLE_JS,
-  NEXT_REEL_JS,
-  PREV_REEL_JS,
-  buildSetMutedScript,
-  TRIGGER_LIKE_JS,
-  TRIGGER_SAVE_JS,
-  buildSetCommentsOpenScript,
-} = require('./pageScripts');
+  recordTurn,
+  recordReelView,
+  recordInteraction,
+} = require('../lib/stats');
 
 // Allow unmuted programmatic video.play() when an agent triggers POST /show.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -71,36 +61,6 @@ if (isLogoutOnly) {
 let mainWindow = null;
 let mainUserAgent = '';
 let controlServer = null;
-let isWindowVisible = false;
-let isUserMuted = false;
-let isCommentsOpen = false;
-let shortcutsRegistered = false;
-let isQuitting = false;
-
-const SHORTCUT_PAUSE = 'Control+Alt+P';
-const SHORTCUT_MUTE = 'Control+Alt+M';
-const SHORTCUT_NEXT = 'Control+Alt+Down';
-const SHORTCUT_PREV = 'Control+Alt+Up';
-const SHORTCUT_LIKE = 'Control+Alt+L';
-const SHORTCUT_SAVE = 'Control+Alt+S';
-const SHORTCUT_COMMENTS = 'Control+Alt+C';
-const ACTIVE_SHORTCUTS = [
-  SHORTCUT_PAUSE,
-  SHORTCUT_MUTE,
-  SHORTCUT_NEXT,
-  SHORTCUT_PREV,
-  SHORTCUT_LIKE,
-  SHORTCUT_SAVE,
-  SHORTCUT_COMMENTS,
-];
-
-function getBottomRightPosition(width = WINDOW_WIDTH, height = WINDOW_HEIGHT) {
-  const { workArea } = screen.getPrimaryDisplay();
-  return {
-    x: Math.round(workArea.x + workArea.width - width - WINDOW_MARGIN),
-    y: Math.round(workArea.y + workArea.height - height - WINDOW_MARGIN),
-  };
-}
 
 function getCleanUserAgent(win) {
   const defaultUa = win.webContents.getUserAgent();
@@ -124,328 +84,63 @@ async function hasInstagramSession(win) {
   }
 }
 
-function parsePathname(urlStr) {
-  try {
-    return new URL(urlStr).pathname;
-  } catch {
-    return '';
-  }
-}
-
-function isAuthPathname(pathname) {
-  return (
-    pathname.startsWith('/accounts/') ||
-    pathname.startsWith('/challenge/') ||
-    pathname.startsWith('/consent/') ||
-    pathname.startsWith('/oauth/')
-  );
-}
-
-function applyWindowSize(win, width, height) {
-  if (!win || win.isDestroyed()) {
-    return;
-  }
-  const current = win.getBounds();
-  if (current.width === width && current.height === height) {
-    return;
-  }
-  const { x, y } = getBottomRightPosition(width, height);
-  win.setResizable(true);
-  win.setBounds({ x, y, width, height }, false);
-  win.setResizable(false);
-}
-
-function setWindowWidthAnchoredRight(win, width, height = WINDOW_HEIGHT) {
-  if (!win || win.isDestroyed()) {
-    return;
-  }
-  const current = win.getBounds();
-  if (current.width === width && current.height === height) {
-    return;
-  }
-  const { workArea } = screen.getPrimaryDisplay();
-  const rightEdge = current.x + current.width;
-  const nextX = Math.max(workArea.x, Math.round(rightEdge - width));
-  win.setResizable(true);
-  win.setBounds({ x: nextX, y: current.y, width, height }, false);
-  win.setResizable(false);
-}
-
-async function triggerActiveReelAction(script) {
-  if (!mainWindow || mainWindow.isDestroyed() || !isWindowVisible) {
-    return;
-  }
-  try {
-    await mainWindow.webContents.executeJavaScript(script, true);
-  } catch {
-    // Ignore if page is not ready.
-  }
-}
-
-async function toggleComments() {
-  if (!mainWindow || mainWindow.isDestroyed() || !isWindowVisible) {
-    return;
-  }
-
-  isCommentsOpen = !isCommentsOpen;
-  if (isCommentsOpen) {
-    setWindowWidthAnchoredRight(mainWindow, COMMENTS_WINDOW_WIDTH, WINDOW_HEIGHT);
-    await triggerActiveReelAction(buildSetCommentsOpenScript(true));
-  } else {
-    await triggerActiveReelAction(buildSetCommentsOpenScript(false));
-    setWindowWidthAnchoredRight(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
-  }
-}
-
-async function closeCommentsIfOpen() {
-  if (!isCommentsOpen) {
-    return;
-  }
-  isCommentsOpen = false;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      await mainWindow.webContents.executeJavaScript(
-        buildSetCommentsOpenScript(false),
-        true
-      );
-    } catch {
-      // Ignore if page is not ready.
+const controller = createWindowController({
+  getWindow: () => mainWindow,
+  hasInstagramSession,
+  getPrimaryWorkArea: () => screen.getPrimaryDisplay().workArea,
+  registerShortcut: (accelerator, handler) =>
+    globalShortcut.register(accelerator, handler),
+  unregisterShortcut: (accelerator) => globalShortcut.unregister(accelerator),
+  getUserAgent: () => mainUserAgent,
+  onVisibilityChange: (visible, opts) => {
+    if (controlServer) {
+      controlServer.markVisible(visible, opts);
     }
-    setWindowWidthAnchoredRight(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
-  }
-}
-
-async function applyMuteState(nextMuted, { persist = true, showToast = true } = {}) {
-  isUserMuted = Boolean(nextMuted);
-
-  if (controlServer) {
-    controlServer.setMutedState(isUserMuted);
-  }
-
-  if (persist) {
-    try {
-      setMuted(isUserMuted);
-    } catch {
-      // Ignore state persistence failures inside daemon.
+  },
+  onMuteStateSync: (muted) => {
+    if (controlServer) {
+      controlServer.setMutedState(muted);
     }
-  }
-
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.setAudioMuted(!isWindowVisible || isUserMuted);
-    try {
-      await mainWindow.webContents.executeJavaScript(
-        buildSetMutedScript(isUserMuted, showToast),
-        true
-      );
-    } catch {
-      // Ignore if page is not ready.
+  },
+  persistMute: (muted) => {
+    setMuted(muted);
+  },
+  onRecordTurn: (turn) => {
+    recordTurn(turn);
+  },
+  onRecordReelView: (evt) => {
+    recordReelView(evt);
+  },
+  onRecordInteraction: (evt) => {
+    recordInteraction(evt);
+  },
+  clearSessionStorage: async () => {
+    const ses =
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.webContents.session
+        : session.fromPartition(PARTITION);
+    await ses.clearStorageData();
+    await ses.clearCache();
+  },
+  closeControlServer: async () => {
+    if (controlServer) {
+      await controlServer.close();
     }
-  }
-}
-
-function registerActiveShortcuts() {
-  if (shortcutsRegistered || !isWindowVisible) {
-    return;
-  }
-
-  try {
-    globalShortcut.register(SHORTCUT_PAUSE, () => {
-      triggerActiveReelAction(TRIGGER_PAUSE_TOGGLE_JS);
-    });
-  } catch {
-    // Ignore if accelerator is unavailable.
-  }
-
-  try {
-    globalShortcut.register(SHORTCUT_MUTE, () => {
-      applyMuteState(!isUserMuted, { persist: true, showToast: true });
-    });
-  } catch {
-    // Ignore if accelerator is unavailable.
-  }
-
-  try {
-    globalShortcut.register(SHORTCUT_NEXT, () => {
-      triggerActiveReelAction(NEXT_REEL_JS);
-    });
-  } catch {
-    // Ignore if accelerator is unavailable.
-  }
-
-  try {
-    globalShortcut.register(SHORTCUT_PREV, () => {
-      triggerActiveReelAction(PREV_REEL_JS);
-    });
-  } catch {
-    // Ignore if accelerator is unavailable.
-  }
-
-  try {
-    globalShortcut.register(SHORTCUT_LIKE, () => {
-      triggerActiveReelAction(TRIGGER_LIKE_JS);
-    });
-  } catch {
-    // Ignore if accelerator is unavailable.
-  }
-
-  try {
-    globalShortcut.register(SHORTCUT_SAVE, () => {
-      triggerActiveReelAction(TRIGGER_SAVE_JS);
-    });
-  } catch {
-    // Ignore if accelerator is unavailable.
-  }
-
-  try {
-    globalShortcut.register(SHORTCUT_COMMENTS, () => {
-      toggleComments();
-    });
-  } catch {
-    // Ignore if accelerator is unavailable.
-  }
-
-  shortcutsRegistered = true;
-}
-
-function unregisterActiveShortcuts() {
-  if (!shortcutsRegistered) {
-    return;
-  }
-  for (const accelerator of ACTIVE_SHORTCUTS) {
-    try {
-      globalShortcut.unregister(accelerator);
-    } catch {
-      // Ignore unregister errors during shutdown.
+  },
+  releaseSingleInstanceLock: () => {
+    if (typeof app.releaseSingleInstanceLock === 'function') {
+      app.releaseSingleInstanceLock();
     }
-  }
-  shortcutsRegistered = false;
-}
-
-async function syncAuthRouteAndSize(win) {
-  if (!win || win.isDestroyed()) {
-    return;
-  }
-
-  const currentUrl = win.webContents.getURL();
-  const pathname = parsePathname(currentUrl);
-  const loggedIn = await hasInstagramSession(win);
-
-  if (!loggedIn) {
-    applyWindowSize(win, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
-    if (pathname.startsWith('/reels')) {
-      win.loadURL(LOGIN_URL, { userAgent: mainUserAgent });
-    }
-    return;
-  }
-
-  if (!pathname.startsWith('/reels') && !isAuthPathname(pathname)) {
-    applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
-    win.loadURL(REELS_URL, { userAgent: mainUserAgent });
-    return;
-  }
-
-  if (pathname.startsWith('/reels')) {
-    if (isCommentsOpen) {
-      setWindowWidthAnchoredRight(win, COMMENTS_WINDOW_WIDTH, WINDOW_HEIGHT);
-    } else {
-      applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
-    }
-    if (isWindowVisible) {
-      registerActiveShortcuts();
-    }
-  }
-}
-
-async function injectPageEnhancements(win) {
-  if (!win || win.isDestroyed()) {
-    return;
-  }
-  try {
-    await win.webContents.insertCSS(INJECTED_CSS);
-    await win.webContents.insertCSS(COMMENTS_MODE_CSS);
-    await win.webContents.executeJavaScript(
-      buildInstallGuardScript(isWindowVisible, isUserMuted),
-      true
-    );
-  } catch {
-    // Page may still be transitioning or destroyed.
-  }
-}
-
-async function showWindow({ focus = false, login = false } = {}) {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return;
-  }
-
-  isWindowVisible = true;
-  if (controlServer) {
-    controlServer.markVisible(true);
-  }
-  mainWindow.webContents.setAudioMuted(isUserMuted);
-
-  const loggedIn = await hasInstagramSession(mainWindow);
-  const pathname = parsePathname(mainWindow.webContents.getURL());
-
-  if (!loggedIn) {
-    isCommentsOpen = false;
-    unregisterActiveShortcuts();
-    applyWindowSize(mainWindow, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
-    if (!isAuthPathname(pathname)) {
-      mainWindow.loadURL(LOGIN_URL, { userAgent: mainUserAgent });
-    }
-  } else {
-    if (isCommentsOpen) {
-      setWindowWidthAnchoredRight(mainWindow, COMMENTS_WINDOW_WIDTH, WINDOW_HEIGHT);
-    } else {
-      applyWindowSize(mainWindow, WINDOW_WIDTH, WINDOW_HEIGHT);
-    }
-    if (!pathname.startsWith('/reels')) {
-      mainWindow.loadURL(REELS_URL, { userAgent: mainUserAgent });
-    }
-  }
-
-  if (focus) {
-    mainWindow.show();
-    mainWindow.focus();
-  } else {
-    mainWindow.showInactive();
-  }
-
-  if (loggedIn) {
-    registerActiveShortcuts();
-    try {
-      await mainWindow.webContents.executeJavaScript(PLAY_ACTIVE_VIDEO_JS, true);
-    } catch {
-      // Ignore if page is still loading.
-    }
-  }
-}
-
-async function hideWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return;
-  }
-
-  isWindowVisible = false;
-  if (controlServer) {
-    controlServer.markVisible(false);
-  }
-  unregisterActiveShortcuts();
-  await closeCommentsIfOpen();
-  mainWindow.webContents.setAudioMuted(true);
-  try {
-    await mainWindow.webContents.executeJavaScript(PAUSE_ALL_VIDEOS_JS, true);
-  } catch {
-    // Ignore if page is not ready.
-  }
-
-  if (mainWindow.isVisible()) {
-    mainWindow.hide();
-  }
-}
+  },
+  quitApp: () => {
+    app.quit();
+  },
+  initialMuted: false,
+  showOnStart,
+});
 
 async function createWindow() {
-  const { x, y } = getBottomRightPosition(WINDOW_WIDTH, WINDOW_HEIGHT);
+  const { x, y } = controller.getBottomRightPosition(WINDOW_WIDTH, WINDOW_HEIGHT);
 
   const win = new BrowserWindow({
     width: WINDOW_WIDTH,
@@ -476,122 +171,73 @@ async function createWindow() {
 
   mainUserAgent = getCleanUserAgent(win);
   win.webContents.setUserAgent(mainUserAgent);
-  win.webContents.setAudioMuted(!showOnStart || isUserMuted);
+  // Always start muted while window is hidden; showWindow() unmutes if !isUserMuted.
+  win.webContents.setAudioMuted(true);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://www.instagram.com/')) {
+      controller.markDocumentNavigated();
       win.loadURL(url, { userAgent: mainUserAgent });
     }
     return { action: 'deny' };
   });
 
-  const handleNavigation = async () => {
-    await syncAuthRouteAndSize(win);
-    await injectPageEnhancements(win);
-  };
-
-  win.webContents.on('dom-ready', handleNavigation);
-  win.webContents.on('did-navigate', handleNavigation);
-  win.webContents.on('did-finish-load', handleNavigation);
-  win.webContents.on('did-navigate-in-page', handleNavigation);
+  win.webContents.on('dom-ready', () => controller.handleNavigation('dom-ready'));
+  win.webContents.on('did-navigate', () => controller.handleNavigation('did-navigate'));
+  win.webContents.on('did-finish-load', () =>
+    controller.handleNavigation('did-finish-load')
+  );
+  win.webContents.on('did-navigate-in-page', () =>
+    controller.handleNavigation('did-navigate-in-page')
+  );
 
   win.on('close', (event) => {
-    if (!isQuitting) {
+    if (!controller.getState().isQuitting) {
       event.preventDefault();
-      hideWindow();
+      controller.hideWindow({ userDismissed: true });
     }
   });
 
   const loggedIn = await hasInstagramSession(win);
   if (loggedIn) {
-    applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
+    controller.applyWindowSize(win, WINDOW_WIDTH, WINDOW_HEIGHT);
     win.loadURL(REELS_URL, { userAgent: mainUserAgent });
   } else {
-    applyWindowSize(win, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
+    controller.applyWindowSize(win, LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT);
     win.loadURL(LOGIN_URL, { userAgent: mainUserAgent });
   }
 
   if (showOnStart) {
     win.once('ready-to-show', () => {
-      showWindow({ focus: true, login: !loggedIn });
+      controller.handleReadyToShow({ login: !loggedIn });
     });
   }
 
   return win;
 }
 
-async function shutdownApp() {
-  if (isQuitting) {
-    return;
-  }
-  isQuitting = true;
-
-  try {
-    await hideWindow();
-  } catch {
-    // Ignore cleanup errors.
-  }
-
-  if (controlServer) {
-    try {
-      await controlServer.close();
-    } catch {
-      // Ignore close errors.
-    }
-  }
-
-  app.quit();
-}
-
-async function logoutAndQuit() {
-  if (isQuitting) {
-    return;
-  }
-  isQuitting = true;
-  unregisterActiveShortcuts();
-
-  try {
-    const ses =
-      mainWindow && !mainWindow.isDestroyed()
-        ? mainWindow.webContents.session
-        : session.fromPartition(PARTITION);
-    await ses.clearStorageData();
-    await ses.clearCache();
-  } catch {
-    // Best-effort clear.
-  }
-
-  if (controlServer) {
-    try {
-      await controlServer.close();
-    } catch {
-      // Ignore close errors.
-    }
-  }
-
-  app.quit();
-}
-
 app.on('second-instance', (_event, argv) => {
-  if (argv.includes('--show')) {
-    showWindow({ focus: true, login: true });
-  }
+  controller.handleSecondInstance(argv);
 });
 
 app.on('before-quit', () => {
-  isQuitting = true;
+  controller.markQuitting();
 });
 
 app.on('will-quit', () => {
-  unregisterActiveShortcuts();
+  controller.unregisterActiveShortcuts();
 });
 
 ipcMain.on('rotbot:hide', () => {
-  hideWindow();
+  controller.hideWindow({ userDismissed: true });
 });
 
 ipcMain.on('rotbot:close-comments', () => {
-  closeCommentsIfOpen();
+  controller.closeCommentsIfOpen();
+});
+
+ipcMain.on('rotbot:stats-event', (_event, payload) => {
+  controller.handleStatsEvent(payload);
 });
 
 if (!isLogoutOnly) {
@@ -600,21 +246,28 @@ if (!isLogoutOnly) {
       app.dock.hide();
     }
 
-    const { enabled: initialEnabled, muted: initialMuted } = readState();
-    isUserMuted = initialMuted;
+    const initialState = readState();
+    controller.syncInitialMuted(initialState.muted);
 
     mainWindow = await createWindow();
+    await controller.onWindowCreated();
+
+    // Re-read persisted state right before binding the HTTP server so any
+    // `rotbot off` / `rotbot mute` run during Electron startup is not lost.
+    const latestState = readState();
+    controller.syncInitialMuted(latestState.muted);
 
     controlServer = createControlServer({
       host: HOST,
       port: PORT,
-      initialEnabled,
-      initialMuted,
+      initialEnabled: latestState.enabled,
+      initialMuted: latestState.muted,
       idleTimeoutMs: IDLE_TIMEOUT_MS,
-      onShow: showWindow,
-      onHide: hideWindow,
-      onShutdown: shutdownApp,
-      onLogout: logoutAndQuit,
+      onShow: (opts) => controller.showWindow(opts),
+      onHide: () => controller.hideWindow(),
+      onShutdown: () => controller.shutdownApp(),
+      onBeforeLogout: () => controller.prepareLogout(),
+      onLogout: () => controller.logoutAndQuit(),
       onModeChange: (nextEnabled) => {
         try {
           setEnabled(nextEnabled);
@@ -622,9 +275,9 @@ if (!isLogoutOnly) {
           // Ignore state persistence failures inside daemon.
         }
       },
-      onMuteChange: (nextMuted) => {
-        applyMuteState(nextMuted, { persist: true, showToast: true });
-      },
+      onMuteChange: (nextMuted) =>
+        controller.applyMuteState(nextMuted, { persist: true, showToast: true }),
+      getLiveStats: () => controller.getLiveTurnSnapshot(),
     });
 
     try {
@@ -632,7 +285,7 @@ if (!isLogoutOnly) {
     } catch (err) {
       // Another instance is already bound to HOST:PORT; exit quietly.
       if (err && err.code === 'EADDRINUSE') {
-        isQuitting = true;
+        controller.markQuitting();
         app.quit();
         return;
       }
@@ -642,7 +295,7 @@ if (!isLogoutOnly) {
 }
 
 app.on('window-all-closed', () => {
-  if (isQuitting) {
+  if (controller.getState().isQuitting) {
     app.quit();
   }
 });
